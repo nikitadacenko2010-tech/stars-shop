@@ -6,6 +6,7 @@
 import asyncio
 import logging
 import random
+import os
 from datetime import datetime, timezone
 from pathlib import Path
 import aiosqlite
@@ -24,9 +25,7 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.enums import ParseMode
 from aiogram.client.default import DefaultBotProperties
 
-import os
-import os
-BOT_TOKEN = "9022589804:AAEePXszPkBFS9TOLsufDzpyqbKni-k9VB8"
+BOT_TOKEN       = "9022589804:AAEePXszPkBFS9TOLsufDzpyqbKni-k9VB8"
 OWNER_ID        = 0        # заполняется автоматически при старте @gllok17
 SUPPORT_HANDLE  = "gllok17"
 SUPPORT_URL     = f"https://t.me/{SUPPORT_HANDLE}"
@@ -294,7 +293,6 @@ class Withdraw(StatesGroup):
     waiting_requisites = State()
 
 
-import os
 DB_PATH = "/app/data/shop.db"
 os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
 
@@ -710,7 +708,10 @@ async def send_screen(target, text: str, kb: InlineKeyboardMarkup | None = None)
         except Exception as e:
             logging.warning(f"send_photo failed: {e}")
 
-    await bot.send_message(chat_id=chat_id, text=text, reply_markup=kb)
+    try:
+        await bot.send_message(chat_id=chat_id, text=text, reply_markup=kb)
+    except Exception as e:
+        logging.warning(f"send_message failed (user may have blocked bot): {e}")
 
 
 # ────────────────────────  ГЛАВНОЕ МЕНЮ  ────────────────────────
