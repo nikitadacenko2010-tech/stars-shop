@@ -1,0 +1,2677 @@
+# bot.py
+# pip install "aiogram>=3.22" aiosqlite
+# Положи stars_shop.jpg рядом со скриптом (или в Downloads — бот сам найдёт)
+# ВАЖНО: бот должен быть администратором канала t.me/nikf1z, иначе проверка подписки не сработает
+
+import asyncio
+import logging
+import random
+from datetime import datetime, timezone
+from pathlib import Path
+import aiosqlite
+from aiogram import Bot, Dispatcher, F
+from aiogram.filters import CommandStart, Command
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.fsm.storage.memory import MemoryStorage
+from aiogram.types import (
+    Message, CallbackQuery,
+    InlineKeyboardMarkup, InlineKeyboardButton,
+    LabeledPrice, PreCheckoutQuery,
+    FSInputFile,
+)
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.enums import ParseMode
+from aiogram.client.default import DefaultBotProperties
+
+import os
+BOT_TOKEN = os.getenv("BOT_TOKEN", "")
+OWNER_ID        = 0        # заполняется автоматически при старте @gllok17
+SUPPORT_HANDLE  = "gllok17"
+SUPPORT_URL     = f"https://t.me/{SUPPORT_HANDLE}"
+BOT_USERNAME    = "starsovnew_bot"
+
+# ─── Обязательная подписка ───
+CHANNEL_USERNAME = "nikf1z"
+CHANNEL_URL      = f"https://t.me/{CHANNEL_USERNAME}"
+
+TONKEEPER_ADDR  = "UQAK9d_w9I9KHJeREapik3vc6R-esMsci3E8nlqMwFsaRs3"
+UAH_CARD        = "4874070065896027"
+PREM_GRAM_ADDR  = "UQAghwzp_tOi6aWdfHeAtXs6teFbkuwuRUEiewnxb1HgQz-x"
+
+# ─── Цены в гривнах (UAH) ───
+# 50 звёзд = 37.50 ₴ → 1 звезда = 0.75 ₴
+PRICE_PER_STAR_UAH  = 0.75
+SELL_RATE_UAH       = 0.40
+UAH_PER_USDT        = 40.85
+GRAM_PER_UAH        = 17.8942 / 560   # 17.8942 GRAM = 560 ₴ (3 мес премиума)
+REF_PERCENT         = 0.30
+
+STAR_AMOUNTS = [50, 100, 150, 250, 350, 500, 750, 1000, 1500, 2500, 5000, 10000, 25000]
+
+PREMIUM_PLANS = {
+    "3":  {"label": "3 месяца",  "months": 3,  "price": 560},
+    "6":  {"label": "6 месяцев", "months": 6,  "price": 775},
+    "12": {"label": "1 год",     "months": 12, "price": 1305},
+}
+
+GIFTS_PAGE1 = [
+    {"key": "bear",    "name": "Мишка",    "price": 18,  "emoji": "🧸"},
+    {"key": "heart",   "name": "Сердечко", "price": 28,  "emoji": "💗"},
+    {"key": "rose",    "name": "Роза",     "price": 28,  "emoji": "🌹"},
+    {"key": "cake",    "name": "Торт",     "price": 38,  "emoji": "🎂"},
+    {"key": "flowers", "name": "Цветы",    "price": 38,  "emoji": "💐"},
+    {"key": "rocket",  "name": "Ракета",   "price": 38,  "emoji": "🚀"},
+    {"key": "cup",     "name": "Кубок",    "price": 70,  "emoji": "🏆"},
+]
+
+GIFTS_PAGE2 = [
+    {"key": "ring",    "name": "Кольцо",   "price": 70,  "emoji": "💍"},
+    {"key": "diamond", "name": "Алмаз",    "price": 70,  "emoji": "💎"},
+]
+
+def get_gift(key: str):
+    for g in GIFTS_PAGE1 + GIFTS_PAGE2:
+        if g["key"] == key:
+            return g
+    return None
+
+
+# ────────────────────────  ТЕКСТЫ ПОДПИСКИ  ────────────────────────
+
+SUBSCRIBE_TEXT = (
+    "Чтобы пользоваться ботом, подпишись на наши каналы с новостями и розыгрышами!\n\n"
+    "✅ После подписки нажми кнопку «Я подписался»"
+)
+
+SUBSCRIBE_NOT_YET_TEXT = (
+    "❗ Вы не подписаны на канал!\n\n"
+    "Чтобы пользоваться ботом, подпишись на наши каналы с новостями и розыгрышами!\n\n"
+    "✅ После подписки нажми кнопку «Я подписался»"
+)
+
+
+# ────────────────────────  ПОИСК КАРТИНКИ  ────────────────────────
+
+_BASE = Path(__file__).resolve().parent
+_CANDIDATES = [
+    _BASE / "stars_shop.jpg",
+    _BASE / "stars_shop.jpeg",
+    _BASE / "stars_shop.png",
+    Path.home() / "Downloads" / "stars_shop.jpg",
+    Path.home() / "Downloads" / "stars_shop.jpeg",
+    Path.home() / "Downloads" / "stars_shop.png",
+]
+PHOTO_PATH: Path | None = next((p for p in _CANDIDATES if p.exists()), None)
+
+
+# ────────────────────────  ТЕКСТЫ ДОКУМЕНТОВ  ────────────────────────
+
+RULES_TEXT = """<b>Правила использования</b>
+October 15, 2025
+
+<b>1. Общие положения</b>
+1.1. Сервис выступает посредником для покупки звезд на Fragment, а также предоставляет возможность приобретения и отправки подарков через Telegram.
+1.2. Используя сервис, вы подтверждаете, что вам исполнилось 18 лет или больше.
+1.3. Мы оставляем за собой право изменять условия в любое время.
+
+<b>2. Услуги</b>
+2.1. Сервис позволяет пользователям покупать звезды и подарки Telegram.
+2.2. Минимальная сумма покупки: 50 звезд или эквивалент для подарков.
+2.3. Все транзакции являются окончательными и невозвратными.
+
+<b>3. Оплата и доставка</b>
+3.1. Оплата должна производиться с использованием методов, доступных на сервисе во время создания заказа.
+3.2. Звезды начисляются после подтверждения транзакции.
+3.3. Время начисления зависит от скорости обработки сети TON.
+3.4. Подарки отправляются получателю после подтверждения оплаты.
+
+<b>4. Ответственность</b>
+4.1. Мы не несем ответственности за задержки в работе сети TON.
+4.2. Мы не несем ответственности за неправильно указанные данные получателя (username или ID Telegram).
+4.3. Если звезды или подарок были отправлены по указанным данным, но не получены из-за ошибки пользователя, возврат средств невозможен.
+4.4. Пользователи должны указывать правильный Memo при переводах.
+4.5. Сервис не гарантирует наличие звезд Telegram.
+4.6. Пользователь несет полную ответственность за содержание комментария, добавленного к подарку. Сервис не проверяет и не модерирует текстовые сообщения, сопровождающие подарки, и не несет ответственности за их содержание.
+
+<b>5. Гарантии и политика возврата</b>
+5.1. Провайдер принимает полную ответственность за предоставление услуги. Если услуга не была полностью предоставлена по техническим причинам, пользователь имеет право на возврат средств в размере стоимости недоставленной услуги.
+5.2. Пользователь соглашается, что после успешного завершения оплаты он не будет поднимать споры или претензии с платежными агрегаторами.
+5.3. Возврат средств осуществляется в течение 10 рабочих дней с момента подтверждения недоставленной услуги. Возвраты производятся на реквизиты, использованные для транзакции (банковская карта или электронный кошелек), или через платежную систему, выбранную пользователем.
+5.4. Пользователь может запросить возврат в течение 14 дней с даты оплаты, обратившись к провайдеру в службу поддержки StarsBuy Support.
+5.5. Если пользователь занимается подозрительной или мошеннической деятельностью, провайдер оставляет за собой право отказать в предоставлении услуги.
+5.6. Запросы на возврат можно отправлять через службу поддержки сайта.
+5.7. Провайдер не несет ответственности за комиссии платежных агрегаторов, но информирует пользователя о возможных комиссиях.
+5.8. Возвраты не производятся, если услуга была предоставлена полностью или по причинам, находящимся вне контроля провайдера (например, пользователь предоставил неверные данные).
+
+<b>6. Ограничения</b>
+6.1. Использование сервиса для незаконных целей строго запрещено.
+6.2. Мы оставляем за собой право отказать в обслуживании или любому пользователю.
+
+<b>7. Конфиденциальность</b>
+7.1. Мы собираем только те данные, которые необходимы для предоставления наших услуг.
+7.2. Данные пользователей не будут передаваться третьим лицам.
+
+<b>8. Контактная информация</b>
+8.1. Для запросов обращайтесь к нам: StarsBuy Support.
+8.2. Время ответа службы поддержки: до 24 часов.
+
+<b>9. Отказ от ответственности</b>
+9.1. Сервис предоставляется 'как есть'.
+9.2. Мы не гарантируем бесперебойную работу сервиса.
+9.3. Пользователи берут на себя все риски, связанные с использованием криптовалют.
+9.4. Сервис не несет ответственности за содержание комментариев, добавленных к подаркам. Пользователь обязуется не размещать незаконные, оскорбительные или нарушающие права третьих лиц сообщения. В случае нарушения пользователь несет всю ответственность самостоятельно.
+
+<b>10. Реферальная система</b>
+10.1. Реферальная система предназначена для привлечения новых пользователей. Пользователь, пригласивший друга, может получить бонус в виде звезд или иной формы вознаграждения.
+10.2. Сервис оставляет за собой право провести проверку активности, связанной с реферальными бонусами.
+10.3. Если будет обнаружено, что реферальная программа используется для получения бонусов на собственные или связанные аккаунты (в том числе с использованием фиктивных учетных записей), мы имеем право аннулировать такие бонусы без предварительного уведомления.
+10.4. В случае серьезных нарушений мы также оставляем за собой право заблокировать доступ к сервису для нарушителя.
+Используя этот сервис, вы автоматически соглашаетесь с этими условиями."""
+
+PRIVACY_TEXT = """<b>Политика конфиденциальности</b>
+October 15, 2025
+
+<b>1. Сбор данных</b>
+1.1. Сбор и обработка данных применяются к пользователям, завершившим процесс авторизации на сайте.
+1.2. Регистрация и авторизация на StarsBuy проводятся исключительно через Telegram-бота. Во время авторизации через Telegram сервис получает только общедоступные данные пользователя, такие как ID, имя, имя пользователя и аватар.
+1.3. Данные, генерируемые пользователем во время взаимодействия с StarsBuy, такие как статистика, не могут быть удалены или изменены по запросу пользователя.
+1.4. Авторизуясь на сайте, пользователи соглашаются с данной Политикой конфиденциальности и дают согласие на обработку своих данных.
+
+<b>2. Хранение, сбор, передача и обработка данных</b>
+2.1. Данные хранятся и обрабатываются на серверах до тех пор, пока это необходимо для обеспечения функциональности и доступа к сервису. Данные не передаются третьим лицам каким-либо непрозрачным способом.
+2.2. StarsBuy использует аналитические службы, такие как Google Analytics и Яндекс.Метрика, которые самостоятельно собирают анонимизированную информацию об использовании сайта.
+
+<b>3. Политика использования файлов cookie</b>
+3.1. Что такое файлы cookie? Файлы cookie — это небольшие текстовые файлы, которые размещаются на вашем компьютере посещаемыми вами сайтами. Они широко используются для правильной работы сайтов или их более эффективного функционирования, а также для предоставления информации владельцам сайтов. Использование файлов cookie является стандартной практикой для большинства сайтов.
+3.2. Управление файлами cookie на вашем устройстве: Мы используем файлы cookie для улучшения пользовательского опыта. Просматривая этот сайт, вы соглашаетесь на использование файлов cookie. Вы можете управлять файлами cookie через свой браузер. Обратите внимание, что удаление или блокировка файлов cookie может повлиять на интерфейс сайта и сделать некоторые функции недоступными.
+3.3. Управление файлами cookie через браузер: Большинство браузеров позволяют просматривать, удалять и блокировать файлы cookie с сайтов. Если вы удалите все файлы cookie, все ваши настройки будут сброшены, включая возможность отказаться от файлов cookie, так как эта функция сама требует сохранения соответствующего файла cookie на вашем устройстве.
+3.4. Типы используемых файлов cookie: Сайт использует сессионные файлы cookie (сохраняются во время сессии браузера), постоянные файлы cookie (сохраняются после окончания сессии), собственные файлы cookie (устанавливаются самим сайтом) и сторонние файлы cookie (устанавливаются другими доменами, такими как службы аналитики).
+
+<b>4. Дополнительные положения</b>
+4.1. Сервис может отправлять пользователям уведомления о новых продуктах, услугах, специальных предложениях и различных событиях через личные сообщения в Telegram-боте. Пользователи могут отказаться от этих сообщений, связавшись со службой поддержки StarsBuy Support.
+4.2. Настоящая Политика может быть изменена в любое время. StarsBuy оставляет за собой право вносить изменения по своему усмотрению и без предварительного уведомления пользователей.
+4.3. Текущая версия Политики доступна на сайте.
+Используя этот сервис, вы автоматически соглашаетесь с этими условиями."""
+
+OFFER_TEXT = """<b>Публичная оферта</b>
+<b>Исполнитель</b>
+ОсОО «НОВАПЭЙ»
+ОГРН: 175671-3301-ООО
+ИНН: 9909710276
+Адрес: Кыргызская Республика, Бишкек, Свердловский район, ул. Киевская, 62
+
+<b>1. Общие положения</b>
+Настоящий документ является официальным предложением (публичной офертой) ОсОО «НОВАПЭЙ» (далее — Исполнитель) любому физическому или юридическому лицу (далее — Заказчик) заключить договор на оказание услуг по приобретению цифровых товаров (Telegram Stars, Telegram Premium, подарков и иных цифровых активов) на условиях, изложенных ниже.
+
+Оферта вступает в силу с момента её размещения и действует до момента её отзыва Исполнителем.
+
+<b>2. Предмет оферты</b>
+Исполнитель обязуется оказать Заказчику услуги по приобретению и доставке цифровых товаров в соответствии с выбранным Заказчиком тарифом, а Заказчик обязуется оплатить указанные услуги.
+
+Перечень доступных услуг, их описание и стоимость размещены в Telegram-боте Исполнителя.
+
+<b>3. Акцепт оферты</b>
+Акцептом (принятием) настоящей оферты является совершение Заказчиком оплаты за выбранные услуги. Момент оплаты считается моментом заключения договора между Исполнителем и Заказчиком.
+
+Совершая оплату, Заказчик подтверждает, что ознакомлен и согласен с условиями настоящей оферты, правилами использования сервиса и политикой конфиденциальности.
+
+<b>4. Порядок оказания услуг</b>
+4.1. Заказчик выбирает необходимую услугу и указывает данные получателя в Telegram-боте Исполнителя.
+4.2. После подтверждения заказа и поступления оплаты, услуги оказываются автоматически.
+4.3. Срок доставки цифровых товаров — до 24 часов с момента подтверждения оплаты. В большинстве случаев доставка осуществляется в течение нескольких минут.
+
+<b>5. Стоимость и порядок оплаты</b>
+5.1. Стоимость услуг определяется в соответствии с действующими тарифами, указанными в боте на момент оплаты.
+5.2. Оплата производится любым доступным способом, представленным в боте (банковская карта, СБП, криптовалюта и др.).
+5.3. Исполнитель вправе изменять стоимость услуг в одностороннем порядке. Изменение цен не распространяется на уже оплаченные заказы.
+
+<b>6. Возврат средств</b>
+6.1. Возврат денежных средств осуществляется в случае невозможности оказания услуг по вине Исполнителя.
+6.2. Заявка на возврат направляется в службу поддержки через Telegram-бот.
+6.3. Срок рассмотрения заявки на возврат — до 7 рабочих дней.
+6.4. Возврат средств за успешно оказанные услуги не производится.
+
+<b>7. Ответственность сторон</b>
+7.1. Исполнитель не несёт ответственности за действия третьих лиц (Telegram, платёжных систем и т.д.), которые могут повлиять на исполнение обязательств.
+7.2. Исполнитель не несёт ответственности за убытки Заказчика, возникшие вследствие некорректного указания данных получателя.
+7.3. Заказчик несёт полную ответственность за достоверность предоставленных данных.
+
+<b>8. Прочие условия</b>
+8.1. Исполнитель оставляет за собой право вносить изменения в настоящую оферту без предварительного уведомления Заказчика.
+8.2. Все споры и разногласия разрешаются путём переговоров. В случае невозможности разрешения спора путём переговоров, спор подлежит рассмотрению в соответствии с действующим законодательством Республики Казахстан.
+
+<b>9. Контактные данные Исполнителя</b>
+ОсОО «НОВАПЭЙ»
+ОГРН: 175671-3301-ООО
+ИНН: 9909710276
+Адрес: Кыргызская Республика, Бишкек, Свердловский район, ул. Киевская, 62"""
+
+FRANCHISE_TEXT = f"""👑 Создадим вам бота по покупке Telegram Stars, Premium, GRAM и USDT!
+
+Мечтаете о пассивном доходе? Мы предлагаем франшизу специально созданную для инфлюенсеров, администраторов каналов и владельцев крупных проектов. Всё полностью автоматизировано, включая поддержку клиентов.
+
+💰 В вашем боте будет доступно:
+— Продажа Telegram Stars
+— Продажа Telegram Premium
+— Продажа GRAM и USDT на кошельки
+— Система чеков на звезды
+
+Внимание: если вы инфлюенсер, администратор канала или у вас есть крупный проект и вы хотите стать нашим партнёром, мы сотрудничаем на особых условиях — с повышенным процентом. Обратитесь к @{SUPPORT_HANDLE}, чтобы узнать подробности."""
+
+
+logging.basicConfig(level=logging.INFO)
+bot = Bot(token=BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+dp  = Dispatcher(storage=MemoryStorage())
+
+orders: dict[int, dict] = {}
+premium_orders: dict[int, dict] = {}
+gift_orders: dict[int, dict] = {}
+ref_list_state: dict[int, dict] = {}
+
+
+class BuyStars(StatesGroup):
+    waiting_username = State()
+
+
+class SellStars(StatesGroup):
+    waiting_amount     = State()
+    waiting_requisites = State()
+
+
+class PremiumBuy(StatesGroup):
+    waiting_username = State()
+
+
+class BuyGift(StatesGroup):
+    waiting_username = State()
+    waiting_comment  = State()
+    waiting_time     = State()
+
+
+class Withdraw(StatesGroup):
+    waiting_requisites = State()
+
+
+DB_PATH = "shop.db"
+
+
+# ────────────────────────  ПРОВЕРКА ПОДПИСКИ  ────────────────────────
+
+async def check_subscription(user_id: int) -> bool:
+    """Возвращает True, если пользователь подписан на канал.
+    Если бот не админ в канале — fail-open (пропускаем)."""
+    try:
+        member = await bot.get_chat_member(chat_id=f"@{CHANNEL_USERNAME}", user_id=user_id)
+        return member.status in ("member", "administrator", "creator")
+    except TelegramBadRequest as e:
+        err = str(e).lower()
+        if "chat_admin_required" in err or "not enough rights" in err or "administrator" in err:
+            logging.warning(
+                f"Bot is not admin in channel @{CHANNEL_USERNAME}. Subscription check skipped."
+            )
+            return True
+        logging.error(f"Failed to check subscription: {e}")
+        return False
+    except Exception as e:
+        logging.error(f"Failed to check subscription: {e}")
+        return False
+
+
+def kb_subscribe() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [kbe("📢 Подписаться", url=CHANNEL_URL)],
+        [kbe("✅ Я подписался", "check_sub")],
+    ])
+
+
+# ────────────────────────  БАЗА ДАННЫХ  ────────────────────────
+
+async def _ensure_columns(db, table: str, columns: list[tuple[str, str]]) -> None:
+    cur = await db.execute(f"PRAGMA table_info({table})")
+    existing = {row[1] for row in await cur.fetchall()}
+    for name, ddl in columns:
+        if name not in existing:
+            await db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
+
+
+async def init_db() -> None:
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS users (
+                user_id               INTEGER PRIMARY KEY,
+                username              TEXT,
+                first_name            TEXT,
+                registered            TEXT,
+                balance               REAL DEFAULT 0,
+                ref_balance           REAL DEFAULT 0,
+                ref_total_income      REAL DEFAULT 0,
+                total_stars           INTEGER DEFAULT 0,
+                total_stars_rub       REAL DEFAULT 0,
+                total_premium_months  INTEGER DEFAULT 0,
+                total_premium_rub     REAL DEFAULT 0,
+                total_deposit         REAL DEFAULT 0,
+                ref_id                INTEGER
+            )
+        """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS purchases (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id     INTEGER,
+                kind        TEXT,
+                amount      REAL,
+                rub         REAL,
+                created_at  TEXT
+            )
+        """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS withdrawals (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id     INTEGER,
+                method      TEXT,
+                amount      REAL,
+                requisites  TEXT,
+                created_at  TEXT
+            )
+        """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS settings (
+                key   TEXT PRIMARY KEY,
+                value TEXT
+            )
+        """)
+
+        await _ensure_columns(db, "users", [
+            ("username",             "TEXT"),
+            ("first_name",           "TEXT"),
+            ("registered",           "TEXT"),
+            ("balance",              "REAL DEFAULT 0"),
+            ("ref_balance",          "REAL DEFAULT 0"),
+            ("ref_total_income",     "REAL DEFAULT 0"),
+            ("total_stars",          "INTEGER DEFAULT 0"),
+            ("total_stars_rub",      "REAL DEFAULT 0"),
+            ("total_premium_months", "INTEGER DEFAULT 0"),
+            ("total_premium_rub",    "REAL DEFAULT 0"),
+            ("total_deposit",        "REAL DEFAULT 0"),
+            ("ref_id",               "INTEGER"),
+        ])
+        await _ensure_columns(db, "purchases", [
+            ("user_id",    "INTEGER"),
+            ("kind",       "TEXT"),
+            ("amount",     "REAL"),
+            ("rub",        "REAL"),
+            ("created_at", "TEXT"),
+        ])
+        await _ensure_columns(db, "withdrawals", [
+            ("user_id",    "INTEGER"),
+            ("method",     "TEXT"),
+            ("amount",     "REAL"),
+            ("requisites", "TEXT"),
+            ("created_at", "TEXT"),
+        ])
+        await db.commit()
+
+
+async def get_setting(key: str) -> str | None:
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute("SELECT value FROM settings WHERE key = ?", (key,))
+        row = await cur.fetchone()
+        return row[0] if row else None
+
+
+async def set_setting(key: str, value: str) -> None:
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
+            (key, value),
+        )
+        await db.commit()
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+async def ensure_user(user_id: int, username: str | None, first_name: str, ref_id: int | None = None) -> None:
+    global OWNER_ID
+    if username and username.lower() == SUPPORT_HANDLE.lower():
+        if OWNER_ID != user_id:
+            OWNER_ID = user_id
+            await set_setting("owner_id", str(user_id))
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("""
+            INSERT INTO users (user_id, username, first_name, registered, ref_id)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET
+                username   = COALESCE(excluded.username, users.username),
+                first_name = COALESCE(excluded.first_name, users.first_name)
+        """, (user_id, username, first_name, _now(), ref_id))
+        await db.commit()
+
+
+async def get_user(user_id: int) -> tuple | None:
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute("""
+            SELECT user_id, username, first_name, registered, balance,
+                   ref_balance, ref_total_income,
+                   total_stars, total_stars_rub,
+                   total_premium_months, total_premium_rub,
+                   total_deposit, ref_id
+            FROM users WHERE user_id = ?
+        """, (user_id,))
+        return await cur.fetchone()
+
+
+async def add_stars_purchase(user_id: int, amount: int, rub: float) -> None:
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("""
+            UPDATE users SET
+                total_stars = total_stars + ?,
+                total_stars_rub = total_stars_rub + ?,
+                total_deposit = total_deposit + ?
+            WHERE user_id = ?
+        """, (amount, rub, rub, user_id))
+        await db.execute("""
+            INSERT INTO purchases (user_id, kind, amount, rub, created_at)
+            VALUES (?, 'stars', ?, ?, ?)
+        """, (user_id, amount, rub, _now()))
+        await db.commit()
+    await add_ref_bonus(user_id, rub)
+
+
+async def add_premium_purchase(user_id: int, months: int, rub: float) -> None:
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("""
+            UPDATE users SET
+                total_premium_months = total_premium_months + ?,
+                total_premium_rub = total_premium_rub + ?,
+                total_deposit = total_deposit + ?
+            WHERE user_id = ?
+        """, (months, rub, rub, user_id))
+        await db.execute("""
+            INSERT INTO purchases (user_id, kind, amount, rub, created_at)
+            VALUES (?, 'premium', ?, ?, ?)
+        """, (user_id, months, rub, _now()))
+        await db.commit()
+    await add_ref_bonus(user_id, rub)
+
+
+async def add_gift_purchase(user_id: int, rub: float) -> None:
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("""
+            UPDATE users SET
+                total_deposit = total_deposit + ?
+            WHERE user_id = ?
+        """, (rub, user_id))
+        await db.execute("""
+            INSERT INTO purchases (user_id, kind, amount, rub, created_at)
+            VALUES (?, 'gift', 1, ?, ?)
+        """, (user_id, rub, _now()))
+        await db.commit()
+    await add_ref_bonus(user_id, rub)
+
+
+async def add_ref_bonus(user_id: int, rub: float) -> None:
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute("SELECT ref_id FROM users WHERE user_id = ?", (user_id,))
+        row = await cur.fetchone()
+        if row and row[0]:
+            ref_id = row[0]
+            bonus = round(rub * REF_PERCENT, 2)
+            await db.execute("""
+                UPDATE users SET
+                    ref_balance = ref_balance + ?,
+                    ref_total_income = ref_total_income + ?
+                WHERE user_id = ?
+            """, (bonus, bonus, ref_id))
+            await db.commit()
+
+
+async def get_referrals_count(user_id: int) -> int:
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute("SELECT COUNT(*) FROM users WHERE ref_id = ?", (user_id,))
+        row = await cur.fetchone()
+        return row[0] if row else 0
+
+
+async def get_referrals(user_id: int, sort: str, page: int) -> list[tuple]:
+    order = "total_deposit DESC" if sort == "sum" else "registered DESC"
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute(f"""
+            SELECT user_id, username, first_name, total_deposit, registered
+            FROM users WHERE ref_id = ?
+            ORDER BY {order}
+            LIMIT 5 OFFSET ?
+        """, (user_id, page * 5))
+        return await cur.fetchall()
+
+
+async def get_purchases(user_id: int, page: int = 0, per_page: int = 5) -> tuple[list[tuple], int]:
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute(
+            "SELECT COUNT(*) FROM purchases WHERE user_id = ?", (user_id,)
+        )
+        total = (await cur.fetchone())[0]
+        cur = await db.execute("""
+            SELECT id, kind, amount, rub, created_at
+            FROM purchases WHERE user_id = ?
+            ORDER BY id DESC
+            LIMIT ? OFFSET ?
+        """, (user_id, per_page, page * per_page))
+        rows = await cur.fetchall()
+        return rows, total
+
+
+async def create_withdrawal(user_id: int, method: str, amount: float, requisites: str) -> None:
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("""
+            INSERT INTO withdrawals (user_id, method, amount, requisites, created_at)
+            VALUES (?, ?, ?, ?, ?)
+        """, (user_id, method, amount, requisites, _now()))
+        await db.commit()
+
+
+async def deduct_ref_balance(user_id: int, amount: float) -> None:
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("""
+            UPDATE users SET ref_balance = MAX(0, ref_balance - ?)
+            WHERE user_id = ?
+        """, (amount, user_id))
+        await db.commit()
+
+
+# ────────────────────────  ХЕЛПЕРЫ (цены в UAH)  ────────────────────────
+
+def price_uah(amount: int) -> float:
+    return round(amount * PRICE_PER_STAR_UAH, 2)
+
+
+def price_usdt(amount: int) -> float:
+    return round(price_uah(amount) / UAH_PER_USDT, 2)
+
+
+def sell_uah(amount: int) -> float:
+    return round(amount * SELL_RATE_UAH, 2)
+
+
+def price_gram(uah: float) -> float:
+    return round(uah * GRAM_PER_UAH, 4)
+
+
+def fmt_uah(value: float) -> str:
+    if abs(value - round(value)) < 1e-9:
+        return f"{int(round(value))}"
+    return f"{value:.2f}"
+
+
+def gen_comment() -> int:
+    return random.randint(10000000, 99999999)
+
+
+def kbe(text: str, cb: str | None = None, url: str | None = None) -> InlineKeyboardButton:
+    kwargs: dict = {"text": text}
+    if cb is not None:
+        kwargs["callback_data"] = cb
+    if url is not None:
+        kwargs["url"] = url
+    return InlineKeyboardButton(**kwargs)
+
+
+def fmt_date(iso: str | None) -> str:
+    if not iso:
+        return "—"
+    try:
+        dt = datetime.fromisoformat(iso)
+        return dt.strftime("%d.%m.%Y %H:%M")
+    except Exception:
+        return iso[:16].replace("T", " ")
+
+
+def user_tag(u) -> str:
+    username = getattr(u, "username", None)
+    if username:
+        return f"@{username}"
+    name = (getattr(u, "first_name", "") or "").strip()
+    if name:
+        return name
+    return f"ID {getattr(u, 'id', '?')}"
+
+
+def is_self_recipient(recipient: str | None) -> bool:
+    return recipient in (None, "", "себе", "self")
+
+
+async def notify_owner(text: str) -> None:
+    try:
+        if OWNER_ID:
+            await bot.send_message(OWNER_ID, text)
+        else:
+            await bot.send_message(f"@{SUPPORT_HANDLE}", text)
+    except Exception as e:
+        logging.error(f"Failed to notify owner: {e}")
+
+
+async def send_screen(target, text: str, kb: InlineKeyboardMarkup | None = None) -> None:
+    if isinstance(target, CallbackQuery):
+        msg = target.message
+        chat_id = target.from_user.id
+    elif isinstance(target, Message):
+        msg = target
+        chat_id = target.chat.id
+    else:
+        return
+
+    if isinstance(target, CallbackQuery) and msg is not None and getattr(msg, "photo", None):
+        try:
+            if len(text) <= 1024:
+                await msg.edit_caption(caption=text, reply_markup=kb)
+                return
+            else:
+                await msg.edit_caption(caption="📄 <b>Документ</b>", reply_markup=kb)
+                await bot.send_message(chat_id=chat_id, text=text)
+                return
+        except Exception as e:
+            logging.warning(f"edit_caption failed: {e}")
+
+    if isinstance(target, CallbackQuery) and msg is not None and getattr(msg, "text", None):
+        try:
+            if len(text) <= 4096:
+                await msg.edit_text(text=text, reply_markup=kb)
+                return
+            else:
+                await msg.edit_text(text="📄 <b>Документ</b>", reply_markup=kb)
+                await bot.send_message(chat_id=chat_id, text=text)
+                return
+        except Exception as e:
+            logging.warning(f"edit_text failed: {e}")
+
+    if PHOTO_PATH is not None:
+        try:
+            if len(text) <= 1024:
+                await bot.send_photo(
+                    chat_id=chat_id,
+                    photo=FSInputFile(str(PHOTO_PATH)),
+                    caption=text,
+                    reply_markup=kb,
+                )
+                return
+            else:
+                await bot.send_photo(
+                    chat_id=chat_id,
+                    photo=FSInputFile(str(PHOTO_PATH)),
+                    caption="📄 <b>Документ</b>",
+                    reply_markup=kb,
+                )
+                await bot.send_message(chat_id=chat_id, text=text)
+                return
+        except Exception as e:
+            logging.warning(f"send_photo failed: {e}")
+
+    await bot.send_message(chat_id=chat_id, text=text, reply_markup=kb)
+
+
+# ────────────────────────  ГЛАВНОЕ МЕНЮ  ────────────────────────
+
+def kb_main() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            kbe("⭐ Купить звёзды",  "buy_stars"),
+            kbe("💸 Продать звёзды", "sell_stars"),
+        ],
+        [
+            kbe("👑 Премиум",       "premium"),
+            kbe("🎁 Купить подарок","buy_gift"),
+        ],
+        [
+            kbe("📞 Поддержка",  url=SUPPORT_URL),
+            kbe("💡 Информация", "info"),
+        ],
+        [
+            kbe("😎 Профиль", "profile"),
+            kbe("🧾 Чеки",    "checks"),
+        ],
+    ])
+
+
+def kb_recipient() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            kbe("🪙 Себе",     "bs_self"),
+            kbe("💎 Подарить", "bs_gift"),
+        ],
+        [kbe("⬇️ Назад", "menu")],
+    ])
+
+
+def kb_method() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            kbe("💎 Tonkeeper", "bs_method:ton"),
+            kbe("💳 Укр карта", "bs_method:card"),
+        ],
+        [kbe("⬇️ Назад", "buy_stars")],
+    ])
+
+
+def kb_amounts() -> InlineKeyboardMarkup:
+    rows: list[list[InlineKeyboardButton]] = []
+    for i in range(0, len(STAR_AMOUNTS), 2):
+        chunk = STAR_AMOUNTS[i:i + 2]
+        rows.append([
+            kbe(f"⭐ {amt} — {fmt_uah(price_uah(amt))} ₴", f"bs_amount:{amt}")
+            for amt in chunk
+        ])
+    rows.append([kbe("⬇️ Назад", "bs_back_method")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def kb_confirm_username(username: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            kbe("✅ Подтвердить", f"bs_gift_confirm:{username}"),
+            kbe("🚫 Отменить",    "bs_gift_cancel"),
+        ],
+    ])
+
+
+def kb_payment() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [kbe("✅ Я оплатил", "bs_paid")],
+        [kbe("⬇️ Назад", "bs_back_amount")],
+    ])
+
+
+def kb_back() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [kbe("⬇️ Назад", "menu")],
+    ])
+
+
+def kb_sell_methods() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            kbe("💳 Банк. карта Украина", "ss_method:card"),
+            kbe("💎 GRAM(USDT)",          "ss_method:gram"),
+        ],
+        [kbe("⬇️ Назад", "menu")],
+    ])
+
+
+def kb_sell_confirm() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            kbe("⭐ Оплатить счёт", "ss_pay"),
+            kbe("🚫 Отмена",        "menu"),
+        ],
+    ])
+
+
+# ────────────────────────  КЛАВИАТУРЫ ПРЕМИУМ  ────────────────────────
+
+def kb_premium_recipient() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            kbe("👤 Себе",     "pm_self"),
+            kbe("🎁 Подарить", "pm_gift"),
+        ],
+        [kbe("⬇️ Назад", "menu")],
+    ])
+
+
+def kb_premium_months() -> InlineKeyboardMarkup:
+    rows: list[list[InlineKeyboardButton]] = []
+    for key, plan in PREMIUM_PLANS.items():
+        rows.append([
+            kbe(f"👑 {plan['label']} — {plan['price']:,} ₴", f"pm_months:{key}")
+        ])
+    rows.append([kbe("⬇️ Назад", "premium")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def kb_premium_methods() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            kbe("💎 GRAM",      "pm_method:gram"),
+            kbe("💳 Укр карта", "pm_method:card"),
+        ],
+        [kbe("⬇️ Назад", "pm_back_months")],
+    ])
+
+
+def kb_premium_payment() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [kbe("✅ Я оплатил", "pm_paid")],
+        [kbe("⬇️ Назад", "pm_back_method")],
+    ])
+
+
+# ────────────────────────  КЛАВИАТУРЫ ПОДАРКОВ  ────────────────────────
+
+def kb_gift_recipient() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            kbe("👤 Себе",     "gf_self"),
+            kbe("🎁 Подарить", "gf_gift"),
+        ],
+        [kbe("⬇️ Назад", "menu")],
+    ])
+
+
+def kb_gift_select(page: int) -> InlineKeyboardMarkup:
+    gifts = GIFTS_PAGE1 if page == 1 else GIFTS_PAGE2
+    rows: list[list[InlineKeyboardButton]] = []
+    for i in range(0, len(gifts), 2):
+        chunk = gifts[i:i + 2]
+        rows.append([
+            kbe(f"{g['emoji']} {g['name']} — {g['price']} ₴", f"gf_select:{g['key']}")
+            for g in chunk
+        ])
+    if page == 1:
+        rows.append([kbe("1/2", "gf_page:1"), kbe("➡️", "gf_page:2")])
+    else:
+        rows.append([kbe("⬅️", "gf_page:1"), kbe("2/2", "gf_page:2")])
+    rows.append([kbe("⬇️ Назад", "buy_gift")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def kb_gift_comment(anonymous: bool) -> InlineKeyboardMarkup:
+    anon_text = "анонимно да" if anonymous else "анонимно нет"
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [kbe(anon_text, "gf_toggle_anon")],
+        [
+            kbe("✏️ Добавить комментарий", "gf_add_comment"),
+            kbe("➡️ Отправить без комментария", "gf_skip_comment"),
+        ],
+        [kbe("⬇️ Назад", "gf_back_select")],
+    ])
+
+
+def kb_gift_comment_input() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [kbe("🚫 Передумал отправлять комментарий", "gf_skip_comment")],
+        [kbe("⬇️ Назад", "gf_back_comment")],
+    ])
+
+
+def kb_gift_time() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [kbe("📤 Отправить сразу", "gf_send_now")],
+        [kbe("⏰ Отправить ко времени", "gf_send_scheduled")],
+        [kbe("⬇️ Назад", "gf_back_comment")],
+    ])
+
+
+def kb_gift_methods() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            kbe("💎 GRAM",      "gf_method:gram"),
+            kbe("💳 Укр карта", "gf_method:card"),
+        ],
+        [kbe("⬇️ Назад", "gf_back_time")],
+    ])
+
+
+def kb_gift_payment() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [kbe("✅ Я оплатил", "gf_paid")],
+        [kbe("⬇️ Назад", "gf_back_method")],
+    ])
+
+
+# ────────────────────────  КЛАВИАТУРЫ ИНФОРМАЦИИ  ────────────────────────
+
+def kb_info() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [kbe("📜 Правила",                  "info_rules")],
+        [kbe("🔒 Политика конфиденциальности","info_privacy")],
+        [kbe("📄 Публичная оферта",         "info_offer")],
+        [kbe("👑 Франшиза",                 "info_franchise")],
+        [kbe("📞 Поддержка",                url=SUPPORT_URL)],
+        [kbe("⬇️ Назад",                    "menu")],
+    ])
+
+
+def kb_info_doc() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [kbe("⬇️ Назад", "info")],
+    ])
+
+
+def kb_info_franchise() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [kbe("💬 Связаться", url=SUPPORT_URL)],
+        [kbe("⬇️ Назад", "info")],
+    ])
+
+
+# ────────────────────────  КЛАВИАТУРЫ ПРОФИЛЯ  ────────────────────────
+
+def kb_profile() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [kbe("👥 Реферальная система", "ref_system")],
+        [kbe("⬇️ Назад", "menu")],
+    ])
+
+
+def kb_ref_system() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [kbe("💸 Вывести", "ref_withdraw")],
+        [kbe("👥 Мои рефералы", "ref_list")],
+        [kbe("⬇️ Назад", "profile")],
+    ])
+
+
+def kb_ref_withdraw() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            kbe("💎 GRAM", "rw_method:gram"),
+            kbe("⭐ СТАРС", "rw_method:stars"),
+        ],
+        [kbe("💳 УКР БАНК", "rw_method:card")],
+        [kbe("⬇️ Назад", "ref_system")],
+    ])
+
+
+def kb_ref_withdraw_confirm(method: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [kbe("✅ Вывести", f"rw_confirm:{method}")],
+        [kbe("⬇️ Назад", "ref_withdraw")],
+    ])
+
+
+def kb_ref_list(sort: str) -> InlineKeyboardMarkup:
+    sort_label = (
+        "📊 Сортировка по сумме покупок"
+        if sort == "sum"
+        else "📅 Сортировка по дате"
+    )
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [kbe(sort_label, "ref_list_sort")],
+        [kbe("➡️ Перелистнуть страницу", "ref_list_next")],
+        [kbe("⬇️ Назад", "ref_system")],
+    ])
+
+
+# ────────────────────────  КЛАВИАТУРЫ ЧЕКОВ  ────────────────────────
+
+def kb_checks(page: int, total_pages: int) -> InlineKeyboardMarkup:
+    rows: list[list[InlineKeyboardButton]] = []
+
+    nav: list[InlineKeyboardButton] = []
+    if page > 0:
+        nav.append(kbe("⬅️ Предыдущая", f"checks_page:{page - 1}"))
+    else:
+        nav.append(kbe("·", "checks_noop"))
+    nav.append(kbe(f"📄 {page + 1}/{total_pages}", "checks_noop"))
+    if page < total_pages - 1:
+        nav.append(kbe("Следующая ➡️", f"checks_page:{page + 1}"))
+    else:
+        nav.append(kbe("·", "checks_noop"))
+    rows.append(nav)
+
+    rows.append([kbe("🛒 Купить звёзды", "buy_stars")])
+    rows.append([kbe("⬇️ Назад", "menu")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def kb_checks_empty() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [kbe("⭐ Купить звёзды", "buy_stars")],
+        [kbe("👑 Премиум",       "premium")],
+        [kbe("🎁 Купить подарок","buy_gift")],
+        [kbe("⬇️ Назад",         "menu")],
+    ])
+
+
+# ────────────────────────  СТАРТ  ────────────────────────
+
+@dp.message(CommandStart())
+async def cmd_start(message: Message) -> None:
+    ref_id = None
+    parts = message.text.split()
+    if len(parts) > 1 and parts[1].isdigit():
+        candidate = int(parts[1])
+        if candidate != message.from_user.id:
+            ref_id = candidate
+    await ensure_user(
+        message.from_user.id,
+        message.from_user.username,
+        message.from_user.first_name or "—",
+        ref_id,
+    )
+
+    # Проверка подписки на канал
+    if not await check_subscription(message.from_user.id):
+        await send_screen(message, SUBSCRIBE_TEXT, kb_subscribe())
+        return
+
+    await send_screen(
+        message,
+        f"👋 Привет, <b>{message.from_user.first_name or 'друг'}</b>!\n\n"
+        "Здесь вы можете быстро приобрести Telegram Stars и подарки на свой аккаунт за гривны",
+        kb_main(),
+    )
+
+
+@dp.callback_query(F.data == "check_sub")
+async def cb_check_sub(call: CallbackQuery, state: FSMContext) -> None:
+    await ensure_user(
+        call.from_user.id,
+        call.from_user.username,
+        call.from_user.first_name or "—",
+    )
+    if not await check_subscription(call.from_user.id):
+        await send_screen(call, SUBSCRIBE_NOT_YET_TEXT, kb_subscribe())
+        await call.answer("Вы не подписаны на канал ❌", show_alert=True)
+        return
+    await state.clear()
+    await send_screen(
+        call,
+        f"👋 Привет, <b>{call.from_user.first_name or 'друг'}</b>!\n\n"
+        "Здесь вы можете быстро приобрести Telegram Stars и подарки на свой аккаунт за гривны",
+        kb_main(),
+    )
+    await call.answer("Подписка подтверждена ✅")
+
+
+@dp.message(Command("menu"))
+async def cmd_menu(message: Message) -> None:
+    await ensure_user(
+        message.from_user.id,
+        message.from_user.username,
+        message.from_user.first_name or "—",
+    )
+    if not await check_subscription(message.from_user.id):
+        await send_screen(message, SUBSCRIBE_TEXT, kb_subscribe())
+        return
+    await send_screen(message, "Главное меню:", kb_main())
+
+
+@dp.callback_query(F.data == "menu")
+async def cb_menu(call: CallbackQuery, state: FSMContext) -> None:
+    await ensure_user(
+        call.from_user.id,
+        call.from_user.username,
+        call.from_user.first_name or "—",
+    )
+    if not await check_subscription(call.from_user.id):
+        await send_screen(call, SUBSCRIBE_TEXT, kb_subscribe())
+        await call.answer()
+        return
+    await state.clear()
+    await send_screen(
+        call,
+        "👋 Привет!\n\n"
+        "Здесь вы можете быстро приобрести Telegram Stars и подарки на свой аккаунт за гривны",
+        kb_main(),
+    )
+    await call.answer()
+
+
+@dp.callback_query(F.data == "checks_noop")
+async def cb_checks_noop(call: CallbackQuery) -> None:
+    await call.answer()
+
+
+# ────────────────────────  ПОКУПКА ЗВЁЗД  ────────────────────────
+
+@dp.callback_query(F.data == "buy_stars")
+async def cb_buy_stars(call: CallbackQuery, state: FSMContext) -> None:
+    await ensure_user(
+        call.from_user.id,
+        call.from_user.username,
+        call.from_user.first_name or "—",
+    )
+    await state.clear()
+    await send_screen(
+        call,
+        "⭐ <b>Выбор получателя звёзд</b>\n\n"
+        f"Цена за 1 звезду: <b>{PRICE_PER_STAR_UAH:.2f} ₴</b>\n\n"
+        "Выберите, кому Вы хотите купить Telegram Stars",
+        kb_recipient(),
+    )
+    await call.answer()
+
+
+@dp.callback_query(F.data == "bs_self")
+async def cb_bs_self(call: CallbackQuery, state: FSMContext) -> None:
+    u = call.from_user
+    await ensure_user(u.id, u.username, u.first_name or "—")
+    display = user_tag(u)
+    orders.setdefault(u.id, {})
+    orders[u.id]["recipient"] = "self"
+    orders[u.id]["recipient_display"] = display
+    await state.clear()
+    await send_screen(
+        call,
+        "💳 <b>Выберите способ оплаты</b>\n\n"
+        "Выберите удобный вариант оплаты:",
+        kb_method(),
+    )
+    await call.answer()
+
+
+@dp.callback_query(F.data == "bs_gift")
+async def cb_bs_gift(call: CallbackQuery, state: FSMContext) -> None:
+    await state.set_state(BuyStars.waiting_username)
+    await send_screen(
+        call,
+        "⭐ <b>Покупка звёзд</b>\n\n"
+        "🔎 Введите юзернейм пользователя, которому будем дарить звёзды:\n"
+        "— Пример: @gllok17",
+        InlineKeyboardMarkup(inline_keyboard=[
+            [kbe("⬇️ Назад", "buy_stars")],
+        ]),
+    )
+    await call.answer()
+
+
+@dp.message(BuyStars.waiting_username, F.text)
+async def msg_username(message: Message, state: FSMContext) -> None:
+    raw = message.text.strip()
+    username = raw.lstrip("@").strip()
+    if (
+        not username
+        or not username.replace("_", "").isalnum()
+        or len(username) < 3
+        or len(username) > 32
+    ):
+        await send_screen(
+            message,
+            "❗ Некорректный юзернейм. Попробуй ещё раз, например: @gllok17",
+            InlineKeyboardMarkup(inline_keyboard=[
+                [kbe("⬇️ Назад", "buy_stars")],
+            ]),
+        )
+        return
+    await state.update_data(gift_username=username)
+    await send_screen(
+        message,
+        "⭐ <b>Покупка звёзд</b>\n\n"
+        f"👤 Имя пользователя: @{username}\n\n"
+        "Подтвердите действие:",
+        kb_confirm_username(username),
+    )
+
+
+@dp.callback_query(F.data.startswith("bs_gift_confirm:"))
+async def cb_gift_confirm(call: CallbackQuery, state: FSMContext) -> None:
+    username = call.data.split(":", 1)[1]
+    u = call.from_user
+    await ensure_user(u.id, u.username, u.first_name or "—")
+    orders.setdefault(u.id, {})
+    orders[u.id]["recipient"] = f"@{username}"
+    orders[u.id]["recipient_display"] = f"@{username}"
+    await state.clear()
+    await send_screen(
+        call,
+        "💳 <b>Выберите способ оплаты</b>\n\n"
+        "Выберите удобный вариант оплаты:",
+        kb_method(),
+    )
+    await call.answer()
+
+
+@dp.callback_query(F.data == "bs_gift_cancel")
+async def cb_gift_cancel(call: CallbackQuery, state: FSMContext) -> None:
+    await state.clear()
+    await send_screen(call, "Главное меню:", kb_main())
+    await call.answer()
+
+
+@dp.callback_query(F.data.startswith("bs_method:"))
+async def cb_method(call: CallbackQuery) -> None:
+    method = call.data.split(":", 1)[1]
+    u = call.from_user
+    await ensure_user(u.id, u.username, u.first_name or "—")
+    orders.setdefault(u.id, {})
+    orders[u.id]["method"] = method
+    recipient = orders[u.id].get("recipient_display", "себе")
+    await send_screen(
+        call,
+        "⭐ <b>Покупка звёзд</b>\n\n"
+        f"👤 Получатель: {recipient}\n\n"
+        "— Минимум: 50 звёзд\n"
+        "— Максимум (за один заказ): 100 000 звёзд\n\n"
+        "🔎 Выберите количество звёзд для пoкyпки:",
+        kb_amounts(),
+    )
+    await call.answer()
+
+
+@dp.callback_query(F.data == "bs_back_method")
+async def cb_back_method(call: CallbackQuery) -> None:
+    await send_screen(
+        call,
+        "💳 <b>Выберите способ оплаты</b>\n\n"
+        "Выберите удобный вариант оплаты:",
+        kb_method(),
+    )
+    await call.answer()
+
+
+@dp.callback_query(F.data.startswith("bs_amount:"))
+async def cb_amount(call: CallbackQuery) -> None:
+    amount = int(call.data.split(":", 1)[1])
+    if amount < 50 or amount > 100000:
+        await call.answer("Недопустимое количество", show_alert=True)
+        return
+    orders.setdefault(call.from_user.id, {})
+    orders[call.from_user.id]["amount"] = amount
+    await show_payment(call, amount)
+    await call.answer()
+
+
+async def show_payment(call: CallbackQuery, amount: int) -> None:
+    o = orders[call.from_user.id]
+    method = o.get("method", "ton")
+    recipient = o.get("recipient_display", "себе")
+
+    if method == "ton":
+        requisite   = f"<code>{TONKEEPER_ADDR}</code>"
+        pay_str     = f"{price_usdt(amount):.2f} USDT"
+        step2_line  = "2. Выберите криптовалюту на открывшейся странице\n"
+    else:
+        requisite   = f"<code>{UAH_CARD}</code>"
+        pay_str     = f"{price_uah(amount):.2f} UAH"
+        step2_line  = "2. Переведите сумму на карту\n"
+
+    await send_screen(
+        call,
+        "⭐ <b>Покупка звёзд</b>\n\n"
+        f"👤 Получатель: {recipient}\n\n"
+        f"Для пополнения <b>{amount} Telegram Stars</b>\n\n"
+        f"1. Реквезиты для оплаты:\n{requisite}\n\n"
+        f"{step2_line}"
+        "3. Завершите оплату\n\n"
+        f"Сумма к оплате: <b>{pay_str}</b>\n\n"
+        "⏳ На оплату счёта есть 30 минут. После оплаты бот получит оповещение и автоматически обработает заказ",
+        kb_payment(),
+    )
+
+
+@dp.callback_query(F.data == "bs_back_amount")
+async def cb_back_amount(call: CallbackQuery) -> None:
+    recipient = orders.get(call.from_user.id, {}).get("recipient_display", "себе")
+    await send_screen(
+        call,
+        "⭐ <b>Покупка звёзд</b>\n\n"
+        f"👤 Получатель: {recipient}\n\n"
+        "— Минимум: 50 звёзд\n"
+        "— Максимум (за один заказ): 100 000 звёзд\n\n"
+        "🔎 Выберите количество звёзд для пoкyпки:",
+        kb_amounts(),
+    )
+    await call.answer()
+
+
+@dp.callback_query(F.data == "bs_paid")
+async def cb_paid(call: CallbackQuery) -> None:
+    o = orders.get(call.from_user.id, {})
+    amount    = o.get("amount", 0)
+    method    = o.get("method", "ton")
+    recipient = o.get("recipient_display", "себе")
+    u = call.from_user
+
+    if amount <= 0:
+        await call.answer("Сначала выберите количество звёзд", show_alert=True)
+        return
+
+    await ensure_user(u.id, u.username, u.first_name or "—")
+
+    if is_self_recipient(recipient):
+        recipient = user_tag(u)
+        orders[call.from_user.id]["recipient_display"] = recipient
+
+    pay_str = (
+        f"{price_usdt(amount):.2f} USDT" if method == "ton"
+        else f"{price_uah(amount):.2f} UAH"
+    )
+
+    await add_stars_purchase(u.id, amount, price_uah(amount))
+
+    method_label = "Tonkeeper" if method == "ton" else "Укр карта"
+    tag = user_tag(u)
+    username_line = f"@{u.username}" if u.username else "нет username"
+
+    await notify_owner(
+        "🎉 <b>Новая оплата звёзд!</b>\n\n"
+        f"👤 Покупатель: <b>{u.first_name or '—'}</b>\n"
+        f"🔗 Юзернейм: {username_line}\n"
+        f"📞 Тег: {tag}\n"
+        f"🆔 ID: <code>{u.id}</code>\n\n"
+        f"📌 Куда начислить звёзды: <b>{recipient}</b>\n"
+        f"⭐ Количество: <b>{amount}</b>\n"
+        f"💰 Сумма: <b>{pay_str}</b>\n"
+        f"💳 Метод: <b>{method_label}</b>"
+    )
+
+    await send_screen(
+        call,
+        "✅ <b>Заявка отправлена!</b>\n\n"
+        "Мы получили уведомление о вашей оплате:\n"
+        f"⭐ {amount} звёзд → {recipient}\n"
+        f"💰 {pay_str}\n\n"
+        "⏳ Ожидайте оплату в течение 20 минут. После подтверждения оплаты звёзды будут начислены получателю.",
+        InlineKeyboardMarkup(inline_keyboard=[
+            [kbe("⬇️ На главную", "menu")],
+        ]),
+    )
+    await call.answer()
+
+
+# ────────────────────────  ПРОДАЖА ЗВЁЗД  ────────────────────────
+
+@dp.callback_query(F.data == "sell_stars")
+async def cb_sell_stars(call: CallbackQuery, state: FSMContext) -> None:
+    await ensure_user(
+        call.from_user.id,
+        call.from_user.username,
+        call.from_user.first_name or "—",
+    )
+    await state.set_state(SellStars.waiting_amount)
+    await send_screen(
+        call,
+        "Продажа звёзд\n\n"
+        f"💰 Курс выкупа: <b>{SELL_RATE_UAH:.2f}₴</b> за 1 ⭐\n\n"
+        "— Минимум: 50 звёзд\n"
+        "— Максимум (за один заказ): 100,000 звёзд\n\n"
+        "🔎 Введите количество звёзд для продажи:",
+        InlineKeyboardMarkup(inline_keyboard=[
+            [kbe("⬇️ Назад", "menu")],
+        ]),
+    )
+    await call.answer()
+
+
+@dp.message(SellStars.waiting_amount, F.text)
+async def msg_sell_amount(message: Message, state: FSMContext) -> None:
+    await ensure_user(
+        message.from_user.id,
+        message.from_user.username,
+        message.from_user.first_name or "—",
+    )
+    raw = message.text.strip()
+    if not raw.isdigit():
+        await send_screen(
+            message,
+            "❗ Введите число из списка: 50, 100, 150, 250, 350, 500, 750, "
+            "1000, 1500, 2500, 5000, 10000, 25000",
+        )
+        return
+    amount = int(raw)
+    if amount not in STAR_AMOUNTS:
+        await send_screen(
+            message,
+            "❗ Недопустимое количество. Доступно: 50, 100, 150, 250, 350, 500, "
+            "750, 1000, 1500, 2500, 5000, 10000, 25000",
+        )
+        return
+    await state.update_data(sell_amount=amount)
+    total = sell_uah(amount)
+    await send_screen(
+        message,
+        "Выбранное количество для продажи: "
+        f"<b>{amount} Stars</b>\n\n"
+        f"💰 К выплате: <b>{fmt_uah(total)}₴</b>\n\n"
+        "Выберите метод для получения средств",
+        kb_sell_methods(),
+    )
+
+
+@dp.callback_query(F.data.startswith("ss_method:"))
+async def cb_sell_method(call: CallbackQuery, state: FSMContext) -> None:
+    u = call.from_user
+    await ensure_user(u.id, u.username, u.first_name or "—")
+    method = call.data.split(":", 1)[1]
+    data = await state.get_data()
+    amount = data.get("sell_amount")
+    if not amount:
+        await call.answer("Сначала введите количество звёзд", show_alert=True)
+        return
+    await state.update_data(sell_method=method)
+    await state.set_state(SellStars.waiting_requisites)
+    total = sell_uah(amount)
+
+    if method == "gram":
+        text = (
+            "Продажа звезд за GRAM\n\n"
+            "Введите адрес вашего GRAM кошелька:\n\n"
+            f"💰 Сумма к получению: <b>{fmt_uah(total)}₴</b> в GRAM (без комиссии)"
+        )
+    else:
+        text = (
+            "Продажа звезд на карту\n\n"
+            "Введите реквезиты вашей карты:\n\n"
+            f"💰 Сумма к получению: <b>{fmt_uah(total)}₴</b>"
+        )
+
+    await send_screen(
+        call,
+        text,
+        InlineKeyboardMarkup(inline_keyboard=[
+            [kbe("⬇️ Назад", "sell_stars")],
+        ]),
+    )
+    await call.answer()
+
+
+@dp.message(SellStars.waiting_requisites, F.text)
+async def msg_sell_requisites(message: Message, state: FSMContext) -> None:
+    await ensure_user(
+        message.from_user.id,
+        message.from_user.username,
+        message.from_user.first_name or "—",
+    )
+    req = message.text.strip()
+    if len(req) < 8:
+        await send_screen(
+            message,
+            "❗ Слишком короткие реквизиты. Введите корректные данные.",
+        )
+        return
+    data = await state.get_data()
+    amount = data.get("sell_amount")
+    method = data.get("sell_method", "gram")
+    await state.update_data(sell_requisites=req)
+
+    total = sell_uah(amount)
+    if method == "gram":
+        masked = req[:12] + "..." + req[-6:] if len(req) > 18 else req
+        method_label = "GRAM"
+        req_label = "Кошелёк"
+        sum_line = f"{fmt_uah(total)}₴ в GRAM"
+    else:
+        masked = "**** " + req[-4:] if len(req) >= 4 else req
+        method_label = "карту"
+        req_label = "Карта"
+        sum_line = f"{fmt_uah(total)}₴"
+
+    await state.update_data(sell_masked=masked)
+    await send_screen(
+        message,
+        f"Проверьте данные продажи звезд за {method_label}:\n\n"
+        f"• {req_label}: <code>{masked}</code>\n"
+        f"• Сумма: <b>{sum_line}</b>\n\n"
+        "Обращаем ваше внимание, что выплата средств за продажу звёзд может "
+        "задержаться до 21 дней включительно, в случае обнаружения нашей системой "
+        "подозрительных факторов. В таком случае, выплату можно будет получить, "
+        "обратившись в поддержку, и предоставив доказательства легального "
+        "происхождения звезд\n"
+        "⚠️ Важно: звезды, купленные через @PremiumBot или через внутреннюю оплату "
+        "Google Play/App Store моментальной выплате не подлежат.\n\n"
+        "⭐ Оплатите счет, нажав на кнопку ниже, чтобы продолжить",
+        kb_sell_confirm(),
+    )
+
+
+@dp.callback_query(F.data == "ss_pay")
+async def cb_sell_pay(call: CallbackQuery, state: FSMContext) -> None:
+    u = call.from_user
+    await ensure_user(u.id, u.username, u.first_name or "—")
+    data = await state.get_data()
+    amount = data.get("sell_amount")
+    method = data.get("sell_method", "gram")
+    req = data.get("sell_requisites")
+    if not amount or not req:
+        await call.answer("Данные заказа потеряны, начните заново", show_alert=True)
+        return
+    await state.clear()
+
+    payload = f"sell:{u.id}:{amount}:{method}:{req}"
+
+    await send_screen(
+        call,
+        "⭐ <b>Счёт на оплату</b>\n\n"
+        f"Для завершения продажи <b>{amount} Stars</b> оплатите счёт "
+        "через Telegram Stars.\n\n"
+        "После оплаты с вами свяжутся для перевода средств.",
+    )
+
+    await bot.send_invoice(
+        chat_id=u.id,
+        title=f"{amount} Stars",
+        description=f"Продажа {amount} звёзд. Выплата: {fmt_uah(sell_uah(amount))}₴",
+        payload=payload,
+        provider_token="",
+        currency="XTR",
+        prices=[LabeledPrice(label=f"{amount} Stars", amount=amount)],
+    )
+    await call.answer()
+
+
+# ────────────────────────  ОПЛАТА (INVOICE)  ────────────────────────
+
+@dp.pre_checkout_query()
+async def pre_checkout(query: PreCheckoutQuery) -> None:
+    await query.answer(ok=True)
+
+
+@dp.message(F.successful_payment)
+async def successful_payment(message: Message) -> None:
+    sp = message.successful_payment
+    payload = sp.invoice_payload
+    u = message.from_user
+
+    await ensure_user(u.id, u.username, u.first_name or "—")
+
+    parts = payload.split(":", 4)
+    if len(parts) == 5 and parts[0] == "sell":
+        _, user_id, amount, method, req = parts
+        total = sell_uah(int(amount))
+        method_label = "GRAM" if method == "gram" else "Банк. карта Украина"
+        tag = user_tag(u)
+        username_line = f"@{u.username}" if u.username else "нет username"
+        await notify_owner(
+            "🎉 <b>Новая продажа звёзд!</b>\n\n"
+            f"👤 Пользователь: <b>{u.first_name or '—'}</b>\n"
+            f"🔗 Юзернейм: {username_line}\n"
+            f"📞 Тег: {tag}\n"
+            f"🆔 ID: <code>{u.id}</code>\n\n"
+            f"⭐ Количество: <b>{amount}</b>\n"
+            f"💰 К выплате: <b>{fmt_uah(total)}₴</b>\n"
+            f"💳 Метод: <b>{method_label}</b>\n"
+            f"📌 Реквизиты: <code>{req}</code>"
+        )
+
+    await send_screen(
+        message,
+        "✅ <b>Оплата получена!</b>\n\n"
+        "Ваша заявка на продажу звёзд принята. "
+        "Выплата будет произведена в течение 21 дня.",
+    )
+
+
+# ────────────────────────  ПРЕМИУМ  ────────────────────────
+
+@dp.callback_query(F.data == "premium")
+async def cb_premium(call: CallbackQuery, state: FSMContext) -> None:
+    await ensure_user(
+        call.from_user.id,
+        call.from_user.username,
+        call.from_user.first_name or "—",
+    )
+    await state.clear()
+    await send_screen(
+        call,
+        "👑 <b>Выбор получателя подписки Telegram Premium</b>\n\n"
+        "Выберите, кому Вы хотите отправить подписку",
+        kb_premium_recipient(),
+    )
+    await call.answer()
+
+
+@dp.callback_query(F.data == "pm_self")
+async def cb_pm_self(call: CallbackQuery, state: FSMContext) -> None:
+    u = call.from_user
+    await ensure_user(u.id, u.username, u.first_name or "—")
+    recipient = user_tag(u)
+    premium_orders.setdefault(u.id, {})
+    premium_orders[u.id]["recipient"] = recipient
+    premium_orders[u.id]["recipient_is_self"] = True
+    await state.clear()
+    await send_screen(
+        call,
+        "👑 <b>Покупка Telegram Premium</b>\n\n"
+        f"👤 Получатель: {recipient}\n\n"
+        "🔎 Выберите количество месяцев подписки для покупки:",
+        kb_premium_months(),
+    )
+    await call.answer()
+
+
+@dp.callback_query(F.data == "pm_gift")
+async def cb_pm_gift(call: CallbackQuery, state: FSMContext) -> None:
+    await state.set_state(PremiumBuy.waiting_username)
+    await send_screen(
+        call,
+        "👑 <b>Покупка Telegram Premium</b>\n\n"
+        "🔎 Введите юзернейм пользователя, которому будем дарить подписку:\n"
+        "— Пример: @gllok17",
+        InlineKeyboardMarkup(inline_keyboard=[
+            [kbe("⬇️ Назад", "premium")],
+        ]),
+    )
+    await call.answer()
+
+
+@dp.message(PremiumBuy.waiting_username, F.text)
+async def msg_pm_username(message: Message, state: FSMContext) -> None:
+    raw = message.text.strip()
+    username = raw.lstrip("@").strip()
+    if (
+        not username
+        or not username.replace("_", "").isalnum()
+        or len(username) < 3
+        or len(username) > 32
+    ):
+        await send_screen(
+            message,
+            "❗ Некорректный юзернейм. Попробуй ещё раз, например: @gllok17",
+        )
+        return
+    recipient = f"@{username}"
+    premium_orders.setdefault(message.from_user.id, {})
+    premium_orders[message.from_user.id]["recipient"] = recipient
+    premium_orders[message.from_user.id]["recipient_is_self"] = False
+    await state.clear()
+    await send_screen(
+        message,
+        "👑 <b>Покупка Telegram Premium</b>\n\n"
+        f"👤 Получатель: {recipient}\n\n"
+        "🔎 Выберите количество месяцев подписки для покупки:",
+        kb_premium_months(),
+    )
+
+
+@dp.callback_query(F.data.startswith("pm_months:"))
+async def cb_pm_months(call: CallbackQuery) -> None:
+    key = call.data.split(":", 1)[1]
+    plan = PREMIUM_PLANS.get(key)
+    if not plan:
+        await call.answer("Неизвестный тариф", show_alert=True)
+        return
+    premium_orders.setdefault(call.from_user.id, {})
+    premium_orders[call.from_user.id]["months"] = key
+    await send_screen(
+        call,
+        f"👑 <b>Оплатите Telegram Premium на {plan['label']} ниже</b>\n\n"
+        f"💰 Стоимость: <b>{plan['price']:,} ₴</b>\n\n"
+        "Выберите метод оплаты",
+        kb_premium_methods(),
+    )
+    await call.answer()
+
+
+@dp.callback_query(F.data == "pm_back_months")
+async def cb_pm_back_months(call: CallbackQuery) -> None:
+    o = premium_orders.get(call.from_user.id, {})
+    recipient = o.get("recipient", "себе")
+    await send_screen(
+        call,
+        "👑 <b>Покупка Telegram Premium</b>\n\n"
+        f"👤 Получатель: {recipient}\n\n"
+        "🔎 Выберите количество месяцев подписки для покупки:",
+        kb_premium_months(),
+    )
+    await call.answer()
+
+
+@dp.callback_query(F.data.startswith("pm_method:"))
+async def cb_pm_method(call: CallbackQuery) -> None:
+    method = call.data.split(":", 1)[1]
+    o = premium_orders.get(call.from_user.id, {})
+    months_key = o.get("months")
+    plan = PREMIUM_PLANS.get(months_key)
+    if not plan:
+        await call.answer("Сначала выберите срок подписки", show_alert=True)
+        return
+    o["method"] = method
+    o["comment"] = gen_comment()
+    comment = o["comment"]
+    price = plan["price"]
+
+    if method == "gram":
+        gram = price_gram(price)
+        text = (
+            f"Для покупки Telegram Premium на {plan['label']}\n\n"
+            f"1. Переведите <b>{gram:.4f} GRAM</b> по адресу:\n"
+            f"<code>{PREM_GRAM_ADDR}</code>\n"
+            f"2. Обязательно укажите комментарий к оплате: <b>{comment}</b>\n"
+            f"3. Завершите оплату\n\n"
+            f"Сумма к оплате: <b>{gram:.4f} GRAM</b>\n\n"
+            "⏳ На оплату счета есть 30 минут. После оплаты бот получит оповещение и автоматически обработает заказ"
+        )
+    else:
+        text = (
+            f"Для покупки Telegram Premium на {plan['label']}\n\n"
+            f"1. Переведите <b>{price:.0f} UAH</b> на карту:\n"
+            f"<code>{UAH_CARD}</code>\n"
+            f"2. Завершите оплату\n\n"
+            f"Сумма к оплате: <b>{price:.0f} UAH</b>\n\n"
+            "⏳ На оплату счета есть 30 минут. После оплаты бот получит оповещение и автоматически обработает заказ"
+        )
+
+    await send_screen(call, text, kb_premium_payment())
+    await call.answer()
+
+
+@dp.callback_query(F.data == "pm_back_method")
+async def cb_pm_back_method(call: CallbackQuery) -> None:
+    o = premium_orders.get(call.from_user.id, {})
+    months_key = o.get("months")
+    plan = PREMIUM_PLANS.get(months_key)
+    if not plan:
+        await call.answer("Данные заказа потеряны", show_alert=True)
+        return
+    await send_screen(
+        call,
+        f"👑 <b>Оплатите Telegram Premium на {plan['label']} ниже</b>\n\n"
+        f"💰 Стоимость: <b>{plan['price']:,} ₴</b>\n\n"
+        "Выберите метод оплаты",
+        kb_premium_methods(),
+    )
+    await call.answer()
+
+
+@dp.callback_query(F.data == "pm_paid")
+async def cb_pm_paid(call: CallbackQuery) -> None:
+    o = premium_orders.get(call.from_user.id, {})
+    months_key = o.get("months")
+    plan = PREMIUM_PLANS.get(months_key)
+    method = o.get("method", "gram")
+    comment = o.get("comment", "—")
+    recipient = o.get("recipient", "себе")
+    u = call.from_user
+
+    if not plan:
+        await call.answer("Сначала выберите тариф", show_alert=True)
+        return
+
+    await ensure_user(u.id, u.username, u.first_name or "—")
+
+    if o.get("recipient_is_self") or is_self_recipient(recipient):
+        recipient = user_tag(u)
+        premium_orders[call.from_user.id]["recipient"] = recipient
+
+    price = plan["price"]
+    if method == "gram":
+        gram = price_gram(price)
+        pay_str = f"{gram:.4f} GRAM"
+        method_label = "GRAM"
+        req_line = (
+            f"Адрес: <code>{PREM_GRAM_ADDR}</code>\n"
+            f"Комментарий: <b>{comment}</b>"
+        )
+    else:
+        pay_str = f"{price:.0f} UAH"
+        method_label = "Укр карта"
+        req_line = f"Карта: <code>{UAH_CARD}</code>"
+
+    await add_premium_purchase(u.id, plan["months"], price)
+
+    tag = user_tag(u)
+    username_line = f"@{u.username}" if u.username else "нет username"
+
+    await notify_owner(
+        "👑 <b>Новая покупка Telegram Premium!</b>\n\n"
+        f"👤 Покупатель: <b>{u.first_name or '—'}</b>\n"
+        f"🔗 Юзернейм: {username_line}\n"
+        f"📞 Тег: {tag}\n"
+        f"🆔 ID: <code>{u.id}</code>\n\n"
+        f"📌 Куда активировать подписку: <b>{recipient}</b>\n"
+        f"📅 Срок: <b>{plan['label']}</b>\n"
+        f"💰 Сумма: <b>{price:,} ₴</b> ({pay_str})\n"
+        f"💳 Метод: <b>{method_label}</b>\n"
+        f"📌 Реквизиты:\n{req_line}"
+    )
+
+    await send_screen(
+        call,
+        "✅ <b>Заявка отправлена!</b>\n\n"
+        f"👑 Telegram Premium — {plan['label']}\n"
+        f"👤 Получатель: {recipient}\n"
+        f"💰 {pay_str}\n\n"
+        "⏳ Ожидайте оплату в течение 20 минут. После подтверждения подписка будет активирована.",
+        InlineKeyboardMarkup(inline_keyboard=[
+            [kbe("⬇️ На главную", "menu")],
+        ]),
+    )
+    await call.answer()
+
+
+# ────────────────────────  КУПИТЬ ПОДАРОК  ────────────────────────
+
+@dp.callback_query(F.data == "buy_gift")
+async def cb_buy_gift(call: CallbackQuery, state: FSMContext) -> None:
+    await ensure_user(
+        call.from_user.id,
+        call.from_user.username,
+        call.from_user.first_name or "—",
+    )
+    await state.clear()
+    await send_screen(
+        call,
+        "🎁 <b>Выбор получателя подарка</b>\n\n"
+        "Выберите, кому Вы хотите купить подарок",
+        kb_gift_recipient(),
+    )
+    await call.answer()
+
+
+@dp.callback_query(F.data == "gf_self")
+async def cb_gf_self(call: CallbackQuery, state: FSMContext) -> None:
+    u = call.from_user
+    await ensure_user(u.id, u.username, u.first_name or "—")
+    recipient = user_tag(u)
+    gift_orders.setdefault(u.id, {})
+    gift_orders[u.id]["recipient"] = recipient
+    gift_orders[u.id]["recipient_is_self"] = True
+    gift_orders[u.id]["anonymous"] = False
+    await state.clear()
+    await send_screen(
+        call,
+        "🎁 <b>Покупка подарка</b>\n\n"
+        f"👤 Получатель: {recipient}\n\n"
+        "🔎 Выберите нужный подарок для покупки:",
+        kb_gift_select(1),
+    )
+    await call.answer()
+
+
+@dp.callback_query(F.data == "gf_gift")
+async def cb_gf_gift(call: CallbackQuery, state: FSMContext) -> None:
+    await state.set_state(BuyGift.waiting_username)
+    await send_screen(
+        call,
+        "🎁 <b>Покупка подарка</b>\n\n"
+        "🔎 Введите юзернейм пользователя, которому будем дарить подарок:\n"
+        "— Пример: @gllok17",
+        InlineKeyboardMarkup(inline_keyboard=[
+            [kbe("⬇️ Назад", "buy_gift")],
+        ]),
+    )
+    await call.answer()
+
+
+@dp.message(BuyGift.waiting_username, F.text)
+async def msg_gf_username(message: Message, state: FSMContext) -> None:
+    raw = message.text.strip()
+    username = raw.lstrip("@").strip()
+    if (
+        not username
+        or not username.replace("_", "").isalnum()
+        or len(username) < 3
+        or len(username) > 32
+    ):
+        await send_screen(
+            message,
+            "❗ Некорректный юзернейм. Попробуй ещё раз, например: @gllok17",
+        )
+        return
+    recipient = f"@{username}"
+    gift_orders.setdefault(message.from_user.id, {})
+    gift_orders[message.from_user.id]["recipient"] = recipient
+    gift_orders[message.from_user.id]["recipient_is_self"] = False
+    gift_orders[message.from_user.id]["anonymous"] = False
+    await state.clear()
+    await send_screen(
+        message,
+        "🎁 <b>Покупка подарка</b>\n\n"
+        f"👤 Получатель: {recipient}\n\n"
+        "🔎 Выберите нужный подарок для покупки:",
+        kb_gift_select(1),
+    )
+
+
+@dp.callback_query(F.data.startswith("gf_page:"))
+async def cb_gf_page(call: CallbackQuery) -> None:
+    page = int(call.data.split(":", 1)[1])
+    o = gift_orders.get(call.from_user.id, {})
+    recipient = o.get("recipient", "себе")
+    await send_screen(
+        call,
+        "🎁 <b>Покупка подарка</b>\n\n"
+        f"👤 Получатель: {recipient}\n\n"
+        "🔎 Выберите нужный подарок для покупки:",
+        kb_gift_select(page),
+    )
+    await call.answer()
+
+
+@dp.callback_query(F.data.startswith("gf_select:"))
+async def cb_gf_select(call: CallbackQuery, state: FSMContext) -> None:
+    key = call.data.split(":", 1)[1]
+    gift = get_gift(key)
+    if not gift:
+        await call.answer("Подарок не найден", show_alert=True)
+        return
+    gift_orders.setdefault(call.from_user.id, {})
+    gift_orders[call.from_user.id]["gift_key"] = key
+    await state.clear()
+
+    anonymous = gift_orders[call.from_user.id].get("anonymous", False)
+    await send_screen(
+        call,
+        "Хотите добавить комментарий к подарку?\n\n"
+        "📝 Вы можете написать любое пожелание, поздравление или короткое сообщение.\n"
+        "Оно будет отправлено вместе с подарком.\n\n"
+        "Если ничего не хотите добавлять, нажмите «Отправить без комментария».",
+        kb_gift_comment(anonymous),
+    )
+    await call.answer()
+
+
+@dp.callback_query(F.data == "gf_toggle_anon")
+async def cb_gf_toggle_anon(call: CallbackQuery) -> None:
+    o = gift_orders.setdefault(call.from_user.id, {})
+    o["anonymous"] = not o.get("anonymous", False)
+    anonymous = o["anonymous"]
+    await send_screen(
+        call,
+        "Хотите добавить комментарий к подарку?\n\n"
+        "📝 Вы можете написать любое пожелание, поздравление или короткое сообщение.\n"
+        "Оно будет отправлено вместе с подарком.\n\n"
+        "Если ничего не хотите добавлять, нажмите «Отправить без комментария».",
+        kb_gift_comment(anonymous),
+    )
+    await call.answer()
+
+
+@dp.callback_query(F.data == "gf_add_comment")
+async def cb_gf_add_comment(call: CallbackQuery, state: FSMContext) -> None:
+    await state.set_state(BuyGift.waiting_comment)
+    await send_screen(
+        call,
+        "Добавьте комментарий к подарку!\n\n"
+        "Можно написать любой комментарий до 255 символов, и он будет отправлен вместе с подарком\n\n"
+        "Если передумали отправлять комментарий к подарку, нажмите кнопку ниже.",
+        kb_gift_comment_input(),
+    )
+    await call.answer()
+
+
+@dp.message(BuyGift.waiting_comment, F.text)
+async def msg_gf_comment(message: Message, state: FSMContext) -> None:
+    text = message.text.strip()
+    if len(text) > 255:
+        await send_screen(
+            message,
+            "❗ Комментарий слишком длинный. Максимум 255 символов.",
+        )
+        return
+    o = gift_orders.setdefault(message.from_user.id, {})
+    o["comment"] = text
+    await state.clear()
+    await send_screen(
+        message,
+        "⏰ <b>Отправить к определенному времени?</b>\n\n"
+        "Наша система может отправить отложенный подарок к определенному времени, "
+        "и получатель получит его ко времени, которое вы укажете",
+        kb_gift_time(),
+    )
+
+
+@dp.callback_query(F.data == "gf_skip_comment")
+async def cb_gf_skip_comment(call: CallbackQuery, state: FSMContext) -> None:
+    o = gift_orders.setdefault(call.from_user.id, {})
+    o["comment"] = None
+    await state.clear()
+    await send_screen(
+        call,
+        "⏰ <b>Отправить к определенному времени?</b>\n\n"
+        "Наша система может отправить отложенный подарок к определенному времени, "
+        "и получатель получит его ко времени, которое вы укажете",
+        kb_gift_time(),
+    )
+    await call.answer()
+
+
+@dp.callback_query(F.data == "gf_back_comment")
+async def cb_gf_back_comment(call: CallbackQuery, state: FSMContext) -> None:
+    await state.clear()
+    o = gift_orders.get(call.from_user.id, {})
+    anonymous = o.get("anonymous", False)
+    await send_screen(
+        call,
+        "Хотите добавить комментарий к подарку?\n\n"
+        "📝 Вы можете написать любое пожелание, поздравление или короткое сообщение.\n"
+        "Оно будет отправлено вместе с подарком.\n\n"
+        "Если ничего не хотите добавлять, нажмите «Отправить без комментария».",
+        kb_gift_comment(anonymous),
+    )
+    await call.answer()
+
+
+@dp.callback_query(F.data == "gf_back_select")
+async def cb_gf_back_select(call: CallbackQuery, state: FSMContext) -> None:
+    await state.clear()
+    o = gift_orders.get(call.from_user.id, {})
+    recipient = o.get("recipient", "себе")
+    await send_screen(
+        call,
+        "🎁 <b>Покупка подарка</b>\n\n"
+        f"👤 Получатель: {recipient}\n\n"
+        "🔎 Выберите нужный подарок для покупки:",
+        kb_gift_select(1),
+    )
+    await call.answer()
+
+
+@dp.callback_query(F.data == "gf_send_now")
+async def cb_gf_send_now(call: CallbackQuery, state: FSMContext) -> None:
+    o = gift_orders.setdefault(call.from_user.id, {})
+    o["time"] = None
+    await state.clear()
+    await show_gift_cost(call)
+    await call.answer()
+
+
+@dp.callback_query(F.data == "gf_send_scheduled")
+async def cb_gf_send_scheduled(call: CallbackQuery, state: FSMContext) -> None:
+    await state.set_state(BuyGift.waiting_time)
+    await send_screen(
+        call,
+        "⏰ <b>Укажите дату и время отправки подарка</b>\n\n"
+        "Введите дату и время в формате:\n"
+        "— Пример: 01.01.2026 00:00\n\n"
+        "Примечание: время, которое вы указываете, отправляется по МСК формату.\n"
+        "Если у вас другой часовой пояс — учитывайте это, и рассчитывайте по Московскому часовому поясу.",
+        InlineKeyboardMarkup(inline_keyboard=[
+            [kbe("⬇️ Назад", "gf_back_time")],
+        ]),
+    )
+    await call.answer()
+
+
+@dp.message(BuyGift.waiting_time, F.text)
+async def msg_gf_time(message: Message, state: FSMContext) -> None:
+    text = message.text.strip()
+    try:
+        dt = datetime.strptime(text, "%d.%m.%Y %H:%M")
+    except ValueError:
+        await send_screen(
+            message,
+            "❗ Неверный формат. Введите в формате: 01.01.2026 00:00",
+        )
+        return
+    o = gift_orders.setdefault(message.from_user.id, {})
+    o["time"] = dt.strftime("%d.%m.%Y %H:%M")
+    await state.clear()
+    await send_screen(
+        message,
+        "🎁 <b>Покупка подарка</b>\n\n"
+        f"⏰ Время отправки: <b>{o['time']}</b> (МСК)",
+        kb_gift_methods(),
+    )
+
+
+@dp.callback_query(F.data == "gf_back_time")
+async def cb_gf_back_time(call: CallbackQuery, state: FSMContext) -> None:
+    await state.clear()
+    await send_screen(
+        call,
+        "⏰ <b>Отправить к определенному времени?</b>\n\n"
+        "Наша система может отправить отложенный подарок к определенному времени, "
+        "и получатель получит его ко времени, которое вы укажете",
+        kb_gift_time(),
+    )
+    await call.answer()
+
+
+async def show_gift_cost(call: CallbackQuery) -> None:
+    o = gift_orders.get(call.from_user.id, {})
+    gift = get_gift(o.get("gift_key", ""))
+    if not gift:
+        await call.answer("Подарок не выбран", show_alert=True)
+        return
+    await send_screen(
+        call,
+        f"Оплатите подарок ниже\n\n"
+        f"💰 Стоимость: <b>{gift['price']} ₴</b>\n\n"
+        "Выберите метод оплаты",
+        kb_gift_methods(),
+    )
+
+
+@dp.callback_query(F.data.startswith("gf_method:"))
+async def cb_gf_method(call: CallbackQuery) -> None:
+    method = call.data.split(":", 1)[1]
+    o = gift_orders.setdefault(call.from_user.id, {})
+    gift = get_gift(o.get("gift_key", ""))
+    if not gift:
+        await call.answer("Подарок не выбран", show_alert=True)
+        return
+    o["method"] = method
+    o["gram_comment"] = gen_comment()
+    comment = o["gram_comment"]
+    price = gift["price"]
+
+    if method == "gram":
+        gram = price_gram(price)
+        text = (
+            f"Для покупки подарка «{gift['name']}»\n\n"
+            f"1. Переведите <b>{gram:.4f} GRAM</b> по адресу:\n"
+            f"<code>{PREM_GRAM_ADDR}</code>\n"
+            f"2. Обязательно укажите комментарий к оплате: <b>{comment}</b>\n"
+            f"3. Завершите оплату\n\n"
+            f"Сумма к оплате: <b>{gram:.4f} GRAM</b>\n\n"
+            "⏳ На оплату счета есть 30 минут. После оплаты бот получит оповещение и автоматически обработает заказ"
+        )
+    else:
+        text = (
+            f"Для покупки подарка «{gift['name']}»\n\n"
+            f"1. Переведите <b>{price:.0f} UAH</b> на карту:\n"
+            f"<code>{UAH_CARD}</code>\n"
+            f"2. Завершите оплату\n\n"
+            f"Сумма к оплате: <b>{price:.0f} UAH</b>\n\n"
+            "⏳ На оплату счета есть 30 минут. После оплаты бот получит оповещение и автоматически обработает заказ"
+        )
+
+    await send_screen(call, text, kb_gift_payment())
+    await call.answer()
+
+
+@dp.callback_query(F.data == "gf_back_method")
+async def cb_gf_back_method(call: CallbackQuery) -> None:
+    await show_gift_cost(call)
+    await call.answer()
+
+
+@dp.callback_query(F.data == "gf_paid")
+async def cb_gf_paid(call: CallbackQuery) -> None:
+    o = gift_orders.get(call.from_user.id, {})
+    gift = get_gift(o.get("gift_key", ""))
+    method = o.get("method", "gram")
+    comment_id = o.get("gram_comment", "—")
+    recipient = o.get("recipient", "себе")
+    user_comment = o.get("comment")
+    anonymous = o.get("anonymous", False)
+    send_time = o.get("time") or "сразу"
+    u = call.from_user
+
+    if not gift:
+        await call.answer("Сначала выберите подарок", show_alert=True)
+        return
+
+    await ensure_user(u.id, u.username, u.first_name or "—")
+
+    if o.get("recipient_is_self") or is_self_recipient(recipient):
+        recipient = user_tag(u)
+        gift_orders[call.from_user.id]["recipient"] = recipient
+
+    price = gift["price"]
+    if method == "gram":
+        gram = price_gram(price)
+        pay_str = f"{gram:.4f} GRAM"
+        method_label = "GRAM"
+        req_line = (
+            f"Адрес: <code>{PREM_GRAM_ADDR}</code>\n"
+            f"Комментарий: <b>{comment_id}</b>"
+        )
+    else:
+        pay_str = f"{price:.0f} UAH"
+        method_label = "Укр карта"
+        req_line = f"Карта: <code>{UAH_CARD}</code>"
+
+    await add_gift_purchase(u.id, price)
+
+    tag = user_tag(u)
+    username_line = f"@{u.username}" if u.username else "нет username"
+
+    await notify_owner(
+        "🎁 <b>Новая покупка подарка!</b>\n\n"
+        f"👤 Покупатель: <b>{u.first_name or '—'}</b>\n"
+        f"🔗 Юзернейм: {username_line}\n"
+        f"📞 Тег: {tag}\n"
+        f"🆔 ID: <code>{u.id}</code>\n\n"
+        f"📌 Кому отправить подарок: <b>{recipient}</b>\n"
+        f"🎁 Подарок: <b>{gift['emoji']} {gift['name']}</b>\n"
+        f"💰 Сумма: <b>{price} ₴</b> ({pay_str})\n"
+        f"💬 Комментарий: {user_comment if user_comment else '—'}\n"
+        f"🙈 Анонимно: {'да' if anonymous else 'нет'}\n"
+        f"⏰ Отправка: <b>{send_time}</b>\n"
+        f"💳 Метод: <b>{method_label}</b>\n"
+        f"📌 Реквизиты:\n{req_line}"
+    )
+
+    await send_screen(
+        call,
+        "✅ <b>Заявка отправлена!</b>\n\n"
+        f"🎁 {gift['emoji']} {gift['name']}\n"
+        f"👤 Получатель: {recipient}\n"
+        f"💰 {pay_str}\n"
+        f"⏰ Отправка: {send_time}\n\n"
+        "⏳ Ожидайте оплату в течение 20 минут. После подтверждения подарок будет отправлен.",
+        InlineKeyboardMarkup(inline_keyboard=[
+            [kbe("⬇️ На главную", "menu")],
+        ]),
+    )
+    await call.answer()
+
+
+# ────────────────────────  ИНФОРМАЦИЯ  ────────────────────────
+
+@dp.callback_query(F.data == "info")
+async def cb_info(call: CallbackQuery, state: FSMContext) -> None:
+    await state.clear()
+    await send_screen(
+        call,
+        "<b>Информация</b>\n\n"
+        "Здесь вы можете ознакомиться с правилами использования сервиса, "
+        "политикой конфиденциальности, а также связаться с нашей поддержкой.",
+        kb_info(),
+    )
+    await call.answer()
+
+
+@dp.callback_query(F.data == "info_rules")
+async def cb_info_rules(call: CallbackQuery) -> None:
+    await send_screen(call, RULES_TEXT, kb_info_doc())
+    await call.answer()
+
+
+@dp.callback_query(F.data == "info_privacy")
+async def cb_info_privacy(call: CallbackQuery) -> None:
+    await send_screen(call, PRIVACY_TEXT, kb_info_doc())
+    await call.answer()
+
+
+@dp.callback_query(F.data == "info_offer")
+async def cb_info_offer(call: CallbackQuery) -> None:
+    await send_screen(call, OFFER_TEXT, kb_info_doc())
+    await call.answer()
+
+
+@dp.callback_query(F.data == "info_franchise")
+async def cb_info_franchise(call: CallbackQuery) -> None:
+    await send_screen(call, FRANCHISE_TEXT, kb_info_franchise())
+    await call.answer()
+
+
+# ────────────────────────  ПРОФИЛЬ  ────────────────────────
+
+@dp.callback_query(F.data == "profile")
+async def cb_profile(call: CallbackQuery, state: FSMContext) -> None:
+    await state.clear()
+    u = call.from_user
+    await ensure_user(u.id, u.username, u.first_name or "—")
+    row = await get_user(u.id)
+
+    (user_id, username, first_name, registered, balance,
+     ref_balance, ref_total_income,
+     total_stars, total_stars_rub,
+     total_premium_months, total_premium_rub,
+     total_deposit, ref_id) = row
+
+    username_line = f"@{username}" if username else "нет username"
+
+    await send_screen(
+        call,
+        "Ваш профиль\n\n"
+        f"👤 Ваш ID: <code>{user_id}</code>\n"
+        f"🔗 Юзернейм: {username_line}\n"
+        f"👥 Реферальный баланс: {fmt_uah(ref_balance)} ₴\n\n"
+        f"⭐️ Всего куплено звёзд: {total_stars} ({fmt_uah(total_stars_rub)} ₴)\n"
+        f"👑 Всего куплено премиумов (мес): {total_premium_months} ({fmt_uah(total_premium_rub)} ₴)\n\n"
+        f"📃 Общий депозит: {fmt_uah(total_deposit)} ₴\n\n"
+        f"⭐️ Накоплено звезд: {total_stars} ({fmt_uah(total_stars_rub)} ₴)\n"
+        f"💰 Баланс: {fmt_uah(balance)} ₴",
+        kb_profile(),
+    )
+    await call.answer()
+
+
+# ────────────────────────  РЕФЕРАЛЬНАЯ СИСТЕМА  ────────────────────────
+
+@dp.callback_query(F.data == "ref_system")
+async def cb_ref_system(call: CallbackQuery, state: FSMContext) -> None:
+    await state.clear()
+    u = call.from_user
+    await ensure_user(u.id, u.username, u.first_name or "—")
+    row = await get_user(u.id)
+    ref_balance = row[5]
+    ref_total_income = row[6]
+    ref_count = await get_referrals_count(u.id)
+
+    link = f"https://t.me/{BOT_USERNAME}?start={u.id}"
+
+    await send_screen(
+        call,
+        "Реферальная система\n\n"
+        "Приглашайте друзей по вашей уникальной ссылке и получайте прибыль с их покупок!\n\n"
+        "📊 Ваша статистика:\n"
+        f"— Количество рефералов: {ref_count}\n"
+        f"— Ваш общий доход: {fmt_uah(ref_total_income)} ₴\n"
+        f"— Доступно для вывода: {fmt_uah(ref_balance)} ₴\n\n"
+        f"🔗 Ваша реферальная ссылка: {link}\n\n"
+        "Подробности программы:\n"
+        "🥇 Приглашайте друзей и получайте – 30% от нашей прибыли с ваших прямых рефералов",
+        kb_ref_system(),
+    )
+    await call.answer()
+
+
+@dp.callback_query(F.data == "ref_withdraw")
+async def cb_ref_withdraw(call: CallbackQuery, state: FSMContext) -> None:
+    await state.clear()
+    u = call.from_user
+    row = await get_user(u.id)
+    ref_balance = row[5]
+
+    await send_screen(
+        call,
+        "Выберите метод для вывода:\n\n"
+        f"Доступно для вывода: <b>{fmt_uah(ref_balance)} ₴</b>\n\n"
+        "Минимум для вывода:\n"
+        "— GRAM / УКР БАНК: 50 грн\n"
+        "— СТАРС: 70 звёзд (28 ₴)",
+        kb_ref_withdraw(),
+    )
+    await call.answer()
+
+
+@dp.callback_query(F.data.startswith("rw_method:"))
+async def cb_rw_method(call: CallbackQuery, state: FSMContext) -> None:
+    method = call.data.split(":", 1)[1]
+    u = call.from_user
+    row = await get_user(u.id)
+    ref_balance = row[5]
+
+    if method == "gram":
+        method_label = "GRAM"
+        min_uah = 50.0
+        min_str = "50 грн"
+        display = f"{fmt_uah(ref_balance)} грн"
+    elif method == "stars":
+        method_label = "СТАРС"
+        min_uah = round(70 * SELL_RATE_UAH, 2)
+        min_str = "70 звёзд (28 ₴)"
+        display = f"{ref_balance / SELL_RATE_UAH:.0f} звёзд"
+    else:
+        method_label = "УКР БАНК"
+        min_uah = 50.0
+        min_str = "50 грн"
+        display = f"{fmt_uah(ref_balance)} грн"
+
+    await state.update_data(rw_method=method)
+
+    if ref_balance < min_uah:
+        await send_screen(
+            call,
+            f"Вывод средств — {method_label}\n\n"
+            f"Доступно: <b>{fmt_uah(ref_balance)} ₴</b> ({display})\n"
+            f"Минимум: {min_str}\n\n"
+            "❗ Недостаточно средств для вывода.",
+            kb_ref_withdraw_confirm(method),
+        )
+    else:
+        await send_screen(
+            call,
+            f"Вывод средств — {method_label}\n\n"
+            f"Доступно: <b>{fmt_uah(ref_balance)} ₴</b> ({display})\n"
+            f"Минимум: {min_str}\n\n"
+            "Нажмите «Вывести», чтобы указать реквизиты.",
+            kb_ref_withdraw_confirm(method),
+        )
+    await call.answer()
+
+
+@dp.callback_query(F.data.startswith("rw_confirm:"))
+async def cb_rw_confirm(call: CallbackQuery, state: FSMContext) -> None:
+    method = call.data.split(":", 1)[1]
+    u = call.from_user
+    row = await get_user(u.id)
+    ref_balance = row[5]
+
+    min_uah = round(70 * SELL_RATE_UAH, 2) if method == "stars" else 50.0
+    if ref_balance < min_uah:
+        await call.answer("Недостаточно средств для вывода", show_alert=True)
+        return
+
+    await state.set_state(Withdraw.waiting_requisites)
+    await state.update_data(rw_method=method)
+
+    if method == "gram":
+        text = (
+            "Вывод на GRAM\n\n"
+            "Введите адрес вашего GRAM кошелька:\n\n"
+            f"💰 Сумма к выводу: <b>{fmt_uah(ref_balance)} ₴</b> ({fmt_uah(ref_balance)} грн)"
+        )
+    elif method == "stars":
+        stars_amount = ref_balance / SELL_RATE_UAH
+        text = (
+            "Вывод в СТАРС\n\n"
+            "Введите юзернейм получателя звёзд (например @gllok17):\n\n"
+            f"💰 Сумма к выводу: <b>{fmt_uah(ref_balance)} ₴</b> ({stars_amount:.0f} звёзд)"
+        )
+    else:
+        text = (
+            "Вывод на УКР БАНК\n\n"
+            "Введите номер вашей банковской карты:\n\n"
+            f"💰 Сумма к выводу: <b>{fmt_uah(ref_balance)} ₴</b> ({fmt_uah(ref_balance)} грн)"
+        )
+
+    await send_screen(
+        call,
+        text,
+        InlineKeyboardMarkup(inline_keyboard=[
+            [kbe("⬇️ Назад", f"rw_method:{method}")],
+        ]),
+    )
+    await call.answer()
+
+
+@dp.message(Withdraw.waiting_requisites, F.text)
+async def msg_withdraw_requisites(message: Message, state: FSMContext) -> None:
+    req = message.text.strip()
+    if len(req) < 4:
+        await send_screen(message, "❗ Слишком короткие реквизиты. Введите корректные данные.")
+        return
+
+    data = await state.get_data()
+    method = data.get("rw_method", "gram")
+    u = message.from_user
+    await ensure_user(u.id, u.username, u.first_name or "—")
+    row = await get_user(u.id)
+    ref_balance = row[5]
+
+    min_uah = round(70 * SELL_RATE_UAH, 2) if method == "stars" else 50.0
+    if ref_balance < min_uah:
+        await state.clear()
+        await send_screen(message, "❗ Недостаточно средств для вывода.")
+        return
+
+    await create_withdrawal(u.id, method, ref_balance, req)
+    await deduct_ref_balance(u.id, ref_balance)
+    await state.clear()
+
+    if method == "gram":
+        method_label = "GRAM"
+        pay_str = f"{fmt_uah(ref_balance)} ₴ ({fmt_uah(ref_balance)} грн)"
+    elif method == "stars":
+        method_label = "СТАРС"
+        pay_str = f"{fmt_uah(ref_balance)} ₴ ({ref_balance / SELL_RATE_UAH:.0f} звёзд)"
+    else:
+        method_label = "УКР БАНК"
+        pay_str = f"{fmt_uah(ref_balance)} ₴ ({fmt_uah(ref_balance)} грн)"
+
+    tag = user_tag(u)
+    username_line = f"@{u.username}" if u.username else "нет username"
+
+    await notify_owner(
+        "💸 <b>Заявка на вывод реферальных средств!</b>\n\n"
+        f"👤 Пользователь: <b>{u.first_name or '—'}</b>\n"
+        f"🔗 Юзернейм: {username_line}\n"
+        f"📞 Тег: {tag}\n"
+        f"🆔 ID: <code>{u.id}</code>\n\n"
+        f"💳 Метод: <b>{method_label}</b>\n"
+        f"💰 Сумма: <b>{pay_str}</b>\n"
+        f"📌 Реквизиты: <code>{req}</code>\n"
+        "📝 Причина: Вывод реферальных средств"
+    )
+
+    await send_screen(
+        message,
+        "✅ <b>Заявка на вывод отправлена!</b>\n\n"
+        f"💳 Метод: {method_label}\n"
+        f"💰 Сумма: {pay_str}\n"
+        f"📌 Реквизиты: <code>{req}</code>\n\n"
+        "Ожидайте, скоро с вами свяжутся.",
+        InlineKeyboardMarkup(inline_keyboard=[
+            [kbe("⬇️ На главную", "menu")],
+        ]),
+    )
+
+
+# ────────────────────────  МОИ РЕФЕРАЛЫ  ────────────────────────
+
+@dp.callback_query(F.data == "ref_list")
+async def cb_ref_list(call: CallbackQuery, state: FSMContext) -> None:
+    await state.clear()
+    u = call.from_user
+    ref_list_state[u.id] = {"sort": "sum", "page": 0}
+    await render_ref_list(call, u.id)
+    await call.answer()
+
+
+@dp.callback_query(F.data == "ref_list_sort")
+async def cb_ref_list_sort(call: CallbackQuery) -> None:
+    u = call.from_user
+    st = ref_list_state.setdefault(u.id, {"sort": "sum", "page": 0})
+    st["sort"] = "date" if st["sort"] == "sum" else "sum"
+    st["page"] = 0
+    await render_ref_list(call, u.id)
+    await call.answer()
+
+
+@dp.callback_query(F.data == "ref_list_next")
+async def cb_ref_list_next(call: CallbackQuery) -> None:
+    u = call.from_user
+    st = ref_list_state.setdefault(u.id, {"sort": "sum", "page": 0})
+    st["page"] += 1
+    await render_ref_list(call, u.id)
+    await call.answer()
+
+
+async def render_ref_list(call: CallbackQuery, user_id: int) -> None:
+    st = ref_list_state.get(user_id, {"sort": "sum", "page": 0})
+    sort = st["sort"]
+    page = st["page"]
+
+    rows = await get_referrals(user_id, sort, page)
+    total = await get_referrals_count(user_id)
+
+    if not rows:
+        text = (
+            "Здесь вы можете смотреть статистику по своими рефералами 1-го уровня.\n\n"
+            "У вас пока нет рефералов."
+        )
+    else:
+        lines = [
+            "Здесь вы можете смотреть статистику по своими рефералами 1-го уровня.\n"
+        ]
+        for i, (uid, uname, fname, deposit, registered) in enumerate(rows, start=page * 5 + 1):
+            uname_str = f"@{uname}" if uname else (fname or f"ID {uid}")
+            lines.append(f"{i}. {uname_str} — {fmt_uah(deposit)} ₴")
+        lines.append(f"\nСтраница {page + 1} (всего: {total})")
+        text = "\n".join(lines)
+
+    await send_screen(call, text, kb_ref_list(sort))
+
+
+# ────────────────────────  ЧЕКИ  ────────────────────────
+
+@dp.callback_query(F.data == "checks")
+async def cb_checks(call: CallbackQuery, state: FSMContext) -> None:
+    await state.clear()
+    await render_checks(call, 0)
+    await call.answer()
+
+
+@dp.callback_query(F.data.startswith("checks_page:"))
+async def cb_checks_page(call: CallbackQuery) -> None:
+    page = int(call.data.split(":", 1)[1])
+    await render_checks(call, page)
+    await call.answer()
+
+
+async def render_checks(call: CallbackQuery, page: int) -> None:
+    per_page = 5
+    rows, total = await get_purchases(call.from_user.id, page, per_page)
+    total_pages = max(1, (total + per_page - 1) // per_page)
+
+    if page >= total_pages:
+        page = total_pages - 1
+        rows, total = await get_purchases(call.from_user.id, page, per_page)
+
+    if not rows:
+        await send_screen(
+            call,
+            "🧾 <b>Чеки</b>\n\n"
+            "━━━━━━━━━━━━━━━━━━\n\n"
+            "📭 <i>У вас пока нет чеков.</i>\n\n"
+            "Совершите первую покупку — и здесь появится история всех ваших заказов.",
+            kb_checks_empty(),
+        )
+        return
+
+    kind_map = {
+        "stars":   ("⭐", "Покупка звёзд"),
+        "premium": ("👑", "Покупка Premium"),
+        "gift":    ("🎁", "Покупка подарка"),
+    }
+
+    lines = [
+        "🧾 <b>Чеки</b>",
+        f"<i>📄 Страница {page + 1} из {total_pages}  •  Всего заказов: {total}</i>",
+        "",
+        "━━━━━━━━━━━━━━━━━━",
+        "",
+    ]
+
+    for idx, (pid, kind, amount, rub, created) in enumerate(rows, start=page * per_page + 1):
+        emoji, label = kind_map.get(kind, ("🧾", "Покупка"))
+        date_str = fmt_date(created)
+
+        lines.append(f"🧾 <b>Чек #{pid}</b>   {emoji} {label}")
+
+        if kind == "stars":
+            lines.append(f"📦 Количество: <b>{int(amount)} ⭐</b>")
+        elif kind == "premium":
+            lines.append(f"📅 Срок: <b>{int(amount)} мес.</b>")
+        elif kind == "gift":
+            lines.append("🎁 Подарок отправлен")
+
+        lines.append(f"💰 Сумма: <b>{fmt_uah(rub)} ₴</b>")
+        lines.append(f"📅 Дата: {date_str}")
+        lines.append("🟢 Статус: <b>Оплачено</b>")
+        lines.append("")
+        lines.append("━━━━━━━━━━━━━━━━━━")
+        lines.append("")
+
+    text = "\n".join(lines).rstrip()
+    await send_screen(call, text, kb_checks(page, total_pages))
+
+
+# ────────────────────────  ФОЛБЭК  ────────────────────────
+
+@dp.message()
+async def fallback(message: Message) -> None:
+    await ensure_user(
+        message.from_user.id,
+        message.from_user.username,
+        message.from_user.first_name or "—",
+    )
+    await send_screen(
+        message,
+        "Я понимаю только кнопки 👇",
+        kb_main(),
+    )
+
+
+async def main() -> None:
+    global OWNER_ID
+    await init_db()
+    saved = await get_setting("owner_id")
+    if saved:
+        try:
+            OWNER_ID = int(saved)
+        except ValueError:
+            pass
+    if not OWNER_ID:
+        async with aiosqlite.connect(DB_PATH) as db:
+            cur = await db.execute(
+                "SELECT user_id FROM users WHERE LOWER(username) = ?",
+                (SUPPORT_HANDLE.lower(),),
+            )
+            row = await cur.fetchone()
+            if row:
+                OWNER_ID = row[0]
+                await set_setting("owner_id", str(OWNER_ID))
+    await bot.delete_webhook(drop_pending_updates=True)
+    await dp.start_polling(bot)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
