@@ -294,7 +294,9 @@ class Withdraw(StatesGroup):
     waiting_requisites = State()
 
 
+import os
 DB_PATH = "/app/data/shop.db"
+os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
 
 
 # ────────────────────────  ПРОВЕРКА ПОДПИСКИ  ────────────────────────
