@@ -26,7 +26,7 @@ from aiogram.client.default import DefaultBotProperties
 
 import os
 import os
-BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
+BOT_TOKEN = "9022589804:AAEePXszPkBFS9TOLsufDzpyqbKni-k9VB8"
 OWNER_ID        = 0        # заполняется автоматически при старте @gllok17
 SUPPORT_HANDLE  = "gllok17"
 SUPPORT_URL     = f"https://t.me/{SUPPORT_HANDLE}"
