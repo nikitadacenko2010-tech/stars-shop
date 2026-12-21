@@ -293,7 +293,7 @@ class Withdraw(StatesGroup):
     waiting_requisites = State()
 
 
-DB_PATH = "shop.db"
+DB_PATH = "/app/data/shop.db"
 
 
 # ────────────────────────  ПРОВЕРКА ПОДПИСКИ  ────────────────────────
