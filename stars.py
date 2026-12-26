@@ -38,7 +38,7 @@ TONKEEPER_ADDR  = "UQAK9d_w9I9KHJeREapik3vc6R-esMsci3E8nlqMwFsaRs3"
 UAH_CARD        = "4874070065896027"
 PREM_GRAM_ADDR  = "UQAghwzp_tOi6aWdfHeAtXs6teFbkuwuRUEiewnxb1HgQz-x"
 
-WEBAPP_URL      = "https://xxx.up.railway.app"
+WEBAPP_URL      = "mfrket-nft-production.up.railway.app"
 
 # ─── Цены в гривнах (UAH) ───
 PRICE_PER_STAR_UAH  = 0.78
