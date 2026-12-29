@@ -41,7 +41,11 @@ PREM_GRAM_ADDR  = "UQAghwzp_tOi6aWdfHeAtXs6teFbkuwuRUEiewnxb1HgQz-x"
 WEBAPP_URL = "https://mfrket-nft-production.up.railway.app"
 
 # ─── Цены в гривнах (UAH) ───
-PRICE_PER_STAR_UAH  = 0.78
+# 50 ⭐  = 58 ₴ (фиксированный минимальный пакет)
+# 100 ⭐ = 90 ₴ → базовый курс 0.90 ₴/шт (действует от 100 шт и выше)
+PRICE_PER_STAR_UAH   = 0.90
+STAR_PRICES_OVERRIDE = {50: 58}
+
 SELL_RATE_UAH       = 0.40
 UAH_PER_USDT        = 40.85
 GRAM_PER_UAH        = 17.8942 / 560
@@ -58,7 +62,6 @@ PREMIUM_PLANS = {
 
 GIFTS_PAGE1 = [
     {"key": "bear",       "name": "Мишка",         "price": 20, "emoji": "🧸"},
-    {"key": "bear_event", "name": "Мишка (ивент)", "price": 45, "emoji": "🧸"},
     {"key": "heart",      "name": "Сердечко",      "price": 20, "emoji": "💗"},
     {"key": "rose",       "name": "Роза",          "price": 40, "emoji": "🌹"},
     {"key": "cake",       "name": "Торт",          "price": 50, "emoji": "🎂"},
@@ -315,6 +318,98 @@ FRANCHISE_TEXT = f"""👑 Создадим вам бота по покупке T
 — Система чеков на звезды
 
 Внимание: если вы инфлюенсер, администратор канала или у вас есть крупный проект и вы хотите стать нашим партнёром, мы сотрудничаем на особых условиях — с повышенным процентом. Обратитесь к @{SUPPORT_HANDLE}, чтобы узнать подробности."""
+
+
+# ────────────────────────  ПРЕМИУМ-ЭМОДЗИ  ────────────────────────
+
+E: dict[str, str] = {
+    "💼": "5893255507380014983",
+    "🤝": "5395732581780040886",
+    "⚡️": "5456140674028019486",
+    "1⃣": "5794164805065514131",
+    "2⃣": "5794085322400733645",
+    "🛡": "5902016123972358349",
+    "3⃣": "5794280000383358988",
+    "🪙": "6039802097916974085",
+    "4⃣": "5794241397217304511",
+    "📦": "5778672437122045013",
+    "💡": "5893290369629556374",
+    "⬇️": "5406745015365943482",
+    "🏖": "5199790590279033017",
+    "🧑‍🎓": "5206186681346039457",
+    "💪": "5228804314134226293",
+    "😎": "5388929052935462187",
+    "😘": "5409351484988987888",
+    "🫥": "5246885387716011812",
+    "😇": "5226876951855113572",
+    "📌": "5895440460322706085",
+    "💎": "5427168083074628963",
+    "💳": "5445353829304387411",
+    "⭐️": "5924870095925942277",
+    "🚽": "5195227797412387977",
+    "📞": "5226772700113935347",
+    "💭": "5467538555158943525",
+    "👑": "5217822164362739968",
+    "🛒": "5312361253610475399",
+    "❗️": "5274099962655816924",
+    "🏦": "5332455502917949981",
+    "💸": "5231449120635370684",
+    "💳_CUR": "5269292098955256141",
+    "🫰": "5210744041079063997",
+    "💵": "5427298452511947188",
+    "💰": "5893473283696759404",
+    "✍️": "5197269100878907942",
+    "✅": "5895713431264170680",
+    "🔗": "5902449142575141204",
+    "🇷🇺": "5449408995691341691",
+    "🧩": "5213306719215577669",
+    "💔": "5316583309541651465",
+    "📈": "5244837092042750681",
+    "👥": "6032609071373226027",
+    "📊_DEALS": "5190806721286657692",
+    "✅_DEALS": "5902002809573740949",
+    "🚫": "5278578973595427038",
+    "💱": "5377336227533969892",
+    "👛": "5215420556089776398",
+    "🎉": "5940229376336519160",  # уведомление об оплате
+    "🟢": "5331090125612144385",  # статус
+}
+
+# Отфильтровываем алиасы (ключи с "_") — они не самостоятельные эмодзи
+PREMIUM_EMOJI_MAP: dict[str, str] = {k: v for k, v in E.items() if "_" not in k}
+
+
+def premium_emoji(text: str) -> str:
+    """
+    Заменяет обычные эмодзи на премиум-эмодзи вида <tg-emoji emoji-id="...">.
+    Безопасно вызывать повторно: если в тексте уже есть <tg-emoji>, ничего не меняется.
+    Кнопки не трогаются — Telegram не поддерживает tg-emoji в тексте кнопок.
+    """
+    if "<tg-emoji" in text:
+        return text
+
+    # Сначала длинные последовательности, чтобы не портить их короткими
+    items = sorted(PREMIUM_EMOJI_MAP.items(), key=lambda x: -len(x[0]))
+
+    # 1) Заменяем на плейсхолдеры (избегаем двойной замены)
+    for i, (emoji, _emoji_id) in enumerate(items):
+        ph = f"\uE000{i}\uE001"
+        base = emoji.replace("\ufe0f", "")
+        for variant in {emoji, base, base + "\ufe0f"}:
+            if variant:
+                text = text.replace(variant, ph)
+
+    # 2) Плейсхолдеры → теги tg-emoji
+    for i, (emoji, emoji_id) in enumerate(items):
+        ph = f"\uE000{i}\uE001"
+        base = emoji.replace("\ufe0f", "")
+        if ph in text:
+            text = text.replace(
+                ph,
+                f'<tg-emoji emoji-id="{emoji_id}">{base}</tg-emoji>',
+            )
+
+    return text
 
 
 logging.basicConfig(level=logging.INFO)
@@ -672,6 +767,8 @@ async def deduct_ref_balance(user_id: int, amount: float) -> None:
 # ────────────────────────  ХЕЛПЕРЫ  ────────────────────────
 
 def price_uah(amount: int) -> float:
+    if amount in STAR_PRICES_OVERRIDE:
+        return float(STAR_PRICES_OVERRIDE[amount])
     return round(amount * PRICE_PER_STAR_UAH, 2)
 
 
@@ -731,6 +828,7 @@ def is_self_recipient(recipient: str | None) -> bool:
 
 
 async def notify_owner(text: str) -> None:
+    text = premium_emoji(text)
     try:
         if OWNER_ID:
             await bot.send_message(OWNER_ID, text)
@@ -741,6 +839,8 @@ async def notify_owner(text: str) -> None:
 
 
 async def send_screen(target, text: str, kb: InlineKeyboardMarkup | None = None) -> None:
+    text = premium_emoji(text)
+
     if isinstance(target, CallbackQuery):
         msg = target.message
         chat_id = target.from_user.id
@@ -1276,7 +1376,8 @@ async def cb_buy_stars(call: CallbackQuery, state: FSMContext) -> None:
     await send_screen(
         call,
         "⭐ <b>Выбор получателя звёзд</b>\n\n"
-        f"Цена за 1 звезду: <b>{PRICE_PER_STAR_UAH:.2f} ₴</b>\n\n"
+        f"Курс: <b>{PRICE_PER_STAR_UAH:.2f} ₴</b> за 1 ⭐ (от 100 шт.)\n"
+        "Пакет 50 ⭐ — <b>58 ₴</b>\n\n"
         "Выберите, кому Вы хотите купить Telegram Stars",
         kb_recipient(),
     )
@@ -2341,32 +2442,27 @@ async def cb_nft_method(call: CallbackQuery) -> None:
         await call.answer("Подарок не найден", show_alert=True)
         return
     price = gift["price"]
-    if recipient == "self":
-        recipient_display = user_tag(call.from_user)
-    else:
-        recipient_display = f"@{recipient}"
     if method == "ton":
-        pay_str = f"{round(price / UAH_PER_USDT, 2)} USDT"
-        text = (
-            f"💎 <b>Оплата NFT: {gift['emoji']} {gift['name']}</b>\n\n"
-            f"💰 Сумма: <b>{price} грн</b>\n"
-            f"📌 Получатель: <b>{recipient_display}</b>\n\n"
-            f"1. Переведите <b>{pay_str}</b> по адресу:\n"
-            f"<code>{TONKEEPER_ADDR}</code>\n\n"
-            f"2. Завершите оплату\n\n"
-            f"⏳ На оплату 30 минут"
-        )
+        usdt = round(price / UAH_PER_USDT, 2)
+        requisite = f"<code>{TONKEEPER_ADDR}</code>"
+        pay_str = f"{usdt:.2f} USDT"
+        step2 = "2. Выберите криптовалюту на открывшейся странице\n"
     else:
-        text = (
-            f"💎 <b>Оплата NFT: {gift['emoji']} {gift['name']}</b>\n\n"
-            f"💰 Сумма: <b>{price} грн</b>\n"
-            f"📌 Получатель: <b>{recipient_display}</b>\n\n"
-            f"1. Переведите <b>{price} UAH</b> на карту:\n"
-            f"<code>{UAH_CARD}</code>\n\n"
-            f"2. Завершите оплату\n\n"
-            f"⏳ На оплату 30 минут"
-        )
-    await send_screen(call, text, kb_nft_payment(page, key, recipient, method))
+        requisite = f"<code>{UAH_CARD}</code>"
+        pay_str = f"{price} UAH"
+        step2 = "2. Переведите сумму на карту\n"
+    await send_screen(
+        call,
+        f"{gift['emoji']} <b>{gift['name']}</b>\n\n"
+        f"Кому: <b>{'собі' if recipient == 'self' else '@' + recipient}</b>\n\n"
+        f"Для оплаты <b>{gift['name']}</b>\n\n"
+        f"1. Реквизиты для оплаты:\n{requisite}\n\n"
+        f"{step2}"
+        "3. Завершите оплату\n\n"
+        f"Сумма к оплате: <b>{pay_str}</b>\n\n"
+        "⏳ На оплату счёта есть 30 минут. После оплаты бот получит оповещение и автоматически обработает заказ",
+        kb_nft_payment(page, key, recipient, method),
+    )
     await call.answer()
 
 
@@ -2383,30 +2479,32 @@ async def cb_nft_paid(call: CallbackQuery) -> None:
         return
     u = call.from_user
     await ensure_user(u.id, u.username, u.first_name or "—")
-    price = gift["price"]
-    if recipient == "self":
+    if recipient == "self" or is_self_recipient(recipient):
         recipient_display = user_tag(u)
     else:
         recipient_display = f"@{recipient}"
-    method_label = "Tonkeeper" if method == "ton" else "Укр карта"
-    await add_nft_purchase(u.id, price)
-    tag = user_tag(u)
-    username_line = f"@{u.username}" if u.username else "нет username"
+    price = gift["price"]
     if method == "ton":
-        pay_str = f"{round(price / UAH_PER_USDT, 2)} USDT"
+        usdt = round(price / UAH_PER_USDT, 2)
+        pay_str = f"{usdt:.2f} USDT"
+        method_label = "Tonkeeper"
         req_line = f"Адрес: <code>{TONKEEPER_ADDR}</code>"
     else:
         pay_str = f"{price} UAH"
+        method_label = "Укр карта"
         req_line = f"Карта: <code>{UAH_CARD}</code>"
+    await add_nft_purchase(u.id, price)
+    tag = user_tag(u)
+    username_line = f"@{u.username}" if u.username else "нет username"
     await notify_owner(
         "💎 <b>Новая покупка NFT-подарка!</b>\n\n"
         f"👤 Покупатель: <b>{u.first_name or '—'}</b>\n"
         f"🔗 Юзернейм: {username_line}\n"
         f"📞 Тег: {tag}\n"
         f"🆔 ID: <code>{u.id}</code>\n\n"
-        f"📌 Получатель: <b>{recipient_display}</b>\n"
-        f"💎 Подарок: <b>{gift['emoji']} {gift['name']}</b>\n"
-        f"💰 Сумма: <b>{price} грн</b> ({pay_str})\n"
+        f"📌 Кому отправить: <b>{recipient_display}</b>\n"
+        f"🎁 Подарок: <b>{gift['emoji']} {gift['name']}</b>\n"
+        f"💰 Сумма: <b>{price} ₴</b> ({pay_str})\n"
         f"💳 Метод: <b>{method_label}</b>\n"
         f"📌 Реквизиты:\n{req_line}"
     )
@@ -2422,17 +2520,18 @@ async def cb_nft_paid(call: CallbackQuery) -> None:
     await call.answer()
 
 
-# ────────────────────────  ПОКУПКА TON  ────────────────────────
+# ────────────────────────  TON  ────────────────────────
 
 @dp.callback_query(F.data == "buy_ton")
 async def cb_buy_ton(call: CallbackQuery, state: FSMContext) -> None:
     await ensure_user(call.from_user.id, call.from_user.username, call.from_user.first_name or "—")
+    await state.clear()
     await state.set_state(BuyTon.waiting_amount)
     await send_screen(
         call,
         "🪙 <b>Покупка TON</b>\n\n"
         f"💰 Курс: <b>{TON_RATE_UAH:.2f} ₴</b> за 1 TON\n\n"
-        "🔎 Введите количество TON для покупки:",
+        "🔎 Введите количество TON, которое хотите купить:",
         kb_ton_back(),
     )
     await call.answer()
@@ -2444,21 +2543,20 @@ async def msg_ton_amount(message: Message, state: FSMContext) -> None:
     raw = message.text.strip().replace(",", ".")
     try:
         qty = float(raw)
+        if qty <= 0:
+            raise ValueError
     except ValueError:
-        await send_screen(message, "❗ Введите число, например: 5 или 10.5")
-        return
-    if qty <= 0 or qty > 100000:
-        await send_screen(message, "❗ Недопустимое количество")
+        await send_screen(message, "❗ Введите корректное число, например: 10")
         return
     await state.update_data(ton_qty=qty)
     await state.set_state(BuyTon.waiting_wallet)
-    total = qty * TON_RATE_UAH
+    total_uah = round(qty * TON_RATE_UAH, 2)
     await send_screen(
         message,
         "🪙 <b>Покупка TON</b>\n\n"
-        f"💎 Количество: <b>{qty} TON</b>\n"
-        f"💰 Сумма: <b>{fmt_uah(total)} ₴</b>\n\n"
-        "🔎 Введите адрес вашего TON-кошелька:",
+        f"Количество: <b>{qty:g} TON</b>\n"
+        f"Сумма к оплате: <b>{fmt_uah(total_uah)} ₴</b>\n\n"
+        "🔎 Введите адрес вашего TON-кошелька для зачисления:",
         kb_ton_back(),
     )
 
@@ -2473,18 +2571,19 @@ async def msg_ton_wallet(message: Message, state: FSMContext) -> None:
     data = await state.get_data()
     qty = data.get("ton_qty", 0)
     await state.update_data(ton_wallet=wallet)
-    await state.clear()
-    total = qty * TON_RATE_UAH
+    total_uah = round(qty * TON_RATE_UAH, 2)
+    usdt = round(total_uah / UAH_PER_USDT, 2)
     await send_screen(
         message,
         "🪙 <b>Покупка TON</b>\n\n"
-        f"💎 Количество: <b>{qty} TON</b>\n"
-        f"👛 Кошелёк: <code>{wallet}</code>\n"
-        f"💰 Сумма: <b>{fmt_uah(total)} ₴</b>\n\n"
-        "1. Переведите сумму на карту:\n"
-        f"<code>{UAH_CARD}</code>\n\n"
-        "2. Завершите оплату\n\n"
-        "⏳ На оплату счёта есть 30 минут",
+        f"Количество: <b>{qty:g} TON</b>\n"
+        f"Кошелёк: <code>{wallet}</code>\n\n"
+        f"1. Переведите <b>{usdt:.2f} USDT</b> по адресу:\n"
+        f"<code>{TONKEEPER_ADDR}</code>\n"
+        "2. Выберите криптовалюту на открывшейся странице\n"
+        "3. Завершите оплату\n\n"
+        f"Сумма к оплате: <b>{usdt:.2f} USDT</b>\n\n"
+        "⏳ На оплату счёта есть 30 минут. После оплаты бот получит оповещение и автоматически обработает заказ",
         kb_ton_payment(),
     )
 
@@ -2495,13 +2594,14 @@ async def cb_ton_paid(call: CallbackQuery, state: FSMContext) -> None:
     await ensure_user(u.id, u.username, u.first_name or "—")
     data = await state.get_data()
     qty = data.get("ton_qty", 0)
-    wallet = data.get("ton_wallet", "")
-    if not qty or not wallet:
+    wallet = data.get("ton_wallet", "—")
+    if not qty or wallet == "—":
         await call.answer("Данные заказа потеряны, начните заново", show_alert=True)
         return
     await state.clear()
-    total = qty * TON_RATE_UAH
-    await add_ton_purchase(u.id, qty, total)
+    total_uah = round(qty * TON_RATE_UAH, 2)
+    usdt = round(total_uah / UAH_PER_USDT, 2)
+    await add_ton_purchase(u.id, qty, total_uah)
     tag = user_tag(u)
     username_line = f"@{u.username}" if u.username else "нет username"
     await notify_owner(
@@ -2510,17 +2610,16 @@ async def cb_ton_paid(call: CallbackQuery, state: FSMContext) -> None:
         f"🔗 Юзернейм: {username_line}\n"
         f"📞 Тег: {tag}\n"
         f"🆔 ID: <code>{u.id}</code>\n\n"
-        f"💎 Количество: <b>{qty} TON</b>\n"
-        f"👛 Кошелёк: <code>{wallet}</code>\n"
-        f"💰 Сумма: <b>{fmt_uah(total)} ₴</b>"
+        f"🪙 Количество: <b>{qty:g} TON</b>\n"
+        f"💰 Сумма: <b>{usdt:.2f} USDT</b> ({fmt_uah(total_uah)} ₴)\n"
+        f"👛 Кошелёк: <code>{wallet}</code>"
     )
     await send_screen(
         call,
         "✅ <b>Заявка отправлена!</b>\n\n"
-        f"💎 {qty} TON\n"
-        f"👛 {wallet}\n"
-        f"💰 {fmt_uah(total)} ₴\n\n"
-        "⏳ Ожидайте оплату в течение 20 минут. После подтверждения TON будет отправлен на ваш кошелёк.",
+        f"🪙 {qty:g} TON → <code>{wallet}</code>\n"
+        f"💰 {usdt:.2f} USDT\n\n"
+        "⏳ Ожидайте оплату в течение 20 минут. После подтверждения TON будут отправлены на ваш кошелёк.",
         InlineKeyboardMarkup(inline_keyboard=[[kbe("⬇️ На главную", "menu")]]),
     )
     await call.answer()
@@ -2529,11 +2628,12 @@ async def cb_ton_paid(call: CallbackQuery, state: FSMContext) -> None:
 # ────────────────────────  ИНФОРМАЦИЯ  ────────────────────────
 
 @dp.callback_query(F.data == "info")
-async def cb_info(call: CallbackQuery) -> None:
-    await ensure_user(call.from_user.id, call.from_user.username, call.from_user.first_name or "—")
+async def cb_info(call: CallbackQuery, state: FSMContext) -> None:
+    await state.clear()
     await send_screen(
         call,
-        "💡 <b>Информация</b>\n\nВыберите нужный раздел:",
+        "💡 <b>Информация</b>\n\n"
+        "Выберите нужный раздел:",
         kb_info(),
     )
     await call.answer()
@@ -2566,127 +2666,69 @@ async def cb_info_franchise(call: CallbackQuery) -> None:
 # ────────────────────────  ПРОФИЛЬ  ────────────────────────
 
 @dp.callback_query(F.data == "profile")
-async def cb_profile(call: CallbackQuery) -> None:
+async def cb_profile(call: CallbackQuery, state: FSMContext) -> None:
     u = call.from_user
     await ensure_user(u.id, u.username, u.first_name or "—")
-    user = await get_user(u.id)
-    if not user:
+    await state.clear()
+    row = await get_user(u.id)
+    if not row:
         await call.answer("Профиль не найден", show_alert=True)
         return
-    (uid, username, first_name, registered, balance, ref_balance,
-     ref_total_income, total_stars, total_stars_rub,
-     total_premium_months, total_premium_rub, total_deposit, ref_id) = user
-    username_line = f"@{username}" if username else "нет"
+    (
+        user_id, username, first_name, registered, balance,
+        ref_balance, ref_total_income,
+        total_stars, total_stars_rub,
+        total_premium_months, total_premium_rub,
+        total_deposit, ref_id,
+    ) = row
     ref_count = await get_referrals_count(u.id)
-    ref_link = f"https://t.me/{BOT_USERNAME}?start={u.id}"
     text = (
         "😎 <b>Профиль</b>\n\n"
         f"👤 Имя: <b>{first_name or '—'}</b>\n"
-        f"🔗 Юзернейм: {username_line}\n"
-        f"🆔 ID: <code>{u.id}</code>\n"
+        f"🔗 Юзернейм: {'@' + username if username else '—'}\n"
+        f"🆔 ID: <code>{user_id}</code>\n"
         f"📅 Регистрация: {fmt_date(registered)}\n\n"
-        f"⭐ Куплено звёзд: <b>{total_stars}</b> ({fmt_uah(total_stars_rub)} ₴)\n"
-        f"👑 Premium: <b>{total_premium_months} мес</b> ({fmt_uah(total_premium_rub)} ₴)\n"
-        f"💰 Всего пополнений: <b>{fmt_uah(total_deposit)} ₴</b>\n\n"
+        f"⭐ Куплено звёзд: <b>{total_stars or 0}</b>\n"
+        f"👑 Куплено Premium (мес.): <b>{total_premium_months or 0}</b>\n"
+        f"💰 Общая сумма покупок: <b>{fmt_uah(total_deposit or 0)} ₴</b>\n\n"
         f"👥 Рефералов: <b>{ref_count}</b>\n"
-        f"💵 Реф. баланс: <b>{fmt_uah(ref_balance)} ₴</b>\n"
-        f"📈 Реф. доход: <b>{fmt_uah(ref_total_income)} ₴</b>\n\n"
-        f"🔗 Ваша реф. ссылка:\n<code>{ref_link}</code>"
+        f"💸 Реферальный баланс: <b>{fmt_uah(ref_balance or 0)} ₴</b>\n"
+        f"📈 Всего заработано с рефералов: <b>{fmt_uah(ref_total_income or 0)} ₴</b>"
     )
     await send_screen(call, text, kb_profile())
     await call.answer()
 
 
-# ────────────────────────  ЧЕКИ  ────────────────────────
-
-@dp.callback_query(F.data == "checks")
-async def cb_checks(call: CallbackQuery) -> None:
-    await ensure_user(call.from_user.id, call.from_user.username, call.from_user.first_name or "—")
-    await show_checks(call, 0)
-    await call.answer()
-
-
-@dp.callback_query(F.data.startswith("checks_page:"))
-async def cb_checks_page(call: CallbackQuery) -> None:
-    page = int(call.data.split(":", 1)[1])
-    await show_checks(call, page)
-    await call.answer()
-
-
-async def show_checks(call: CallbackQuery, page: int) -> None:
-    per_page = 5
-    rows, total = await get_purchases(call.from_user.id, page, per_page)
-    if total == 0:
-        await send_screen(
-            call,
-            "🧾 <b>Чеки</b>\n\nУ вас пока нет покупок.",
-            kb_checks_empty(),
-        )
-        return
-    total_pages = (total + per_page - 1) // per_page
-    if page < 0:
-        page = 0
-        rows, total = await get_purchases(call.from_user.id, page, per_page)
-    elif page >= total_pages:
-        page = total_pages - 1
-        rows, total = await get_purchases(call.from_user.id, page, per_page)
-    lines = ["🧾 <b>Чеки</b>\n"]
-    for row in rows:
-        _id, kind, amount, rub, created_at = row
-        if kind == "stars":
-            line = f"⭐ {int(amount)} Stars — {fmt_uah(rub)} ₴"
-        elif kind == "premium":
-            line = f"👑 Premium {int(amount)} мес — {fmt_uah(rub)} ₴"
-        elif kind == "gift":
-            line = f"🎁 Подарок — {fmt_uah(rub)} ₴"
-        elif kind == "nft":
-            line = f"💎 NFT-подарок — {fmt_uah(rub)} ₴"
-        elif kind == "ton":
-            line = f"🪙 {amount} TON — {fmt_uah(rub)} ₴"
-        else:
-            line = f"• {kind} — {fmt_uah(rub)} ₴"
-        lines.append(f"{line}\n<i>{fmt_date(created_at)}</i>")
-    text = "\n".join(lines)
-    await send_screen(call, text, kb_checks(page, total_pages))
-
-
-# ────────────────────────  РЕФЕРАЛЬНАЯ СИСТЕМА  ────────────────────────
-
 @dp.callback_query(F.data == "ref_system")
 async def cb_ref_system(call: CallbackQuery) -> None:
     u = call.from_user
     await ensure_user(u.id, u.username, u.first_name or "—")
-    user = await get_user(u.id)
-    if not user:
-        await call.answer("Профиль не найден", show_alert=True)
-        return
-    ref_balance = user[5]
-    ref_total_income = user[6]
+    row = await get_user(u.id)
+    ref_balance = row[5] if row else 0
+    ref_total = row[6] if row else 0
     ref_count = await get_referrals_count(u.id)
-    ref_link = f"https://t.me/{BOT_USERNAME}?start={u.id}"
+    link = f"https://t.me/{BOT_USERNAME}?start={u.id}"
     text = (
         "👥 <b>Реферальная система</b>\n\n"
-        f"💵 Ваш реф. баланс: <b>{fmt_uah(ref_balance)} ₴</b>\n"
-        f"📈 Всего заработано: <b>{fmt_uah(ref_total_income)} ₴</b>\n"
+        f"🔗 Ваша ссылка:\n<code>{link}</code>\n\n"
         f"👥 Приглашено: <b>{ref_count}</b>\n"
-        f"🎁 Процент с покупок: <b>{int(REF_PERCENT * 100)}%</b>\n\n"
-        f"🔗 Ваша реф. ссылка:\n<code>{ref_link}</code>\n\n"
-        "Приглашайте друзей и получайте процент с их покупок!"
+        f"💸 Доступно к выводу: <b>{fmt_uah(ref_balance or 0)} ₴</b>\n"
+        f"📈 Всего заработано: <b>{fmt_uah(ref_total or 0)} ₴</b>\n\n"
+        f"💰 Вы получаете <b>{int(REF_PERCENT * 100)}%</b> с каждой покупки вашего реферала"
     )
     await send_screen(call, text, kb_ref_system())
     await call.answer()
 
 
 @dp.callback_query(F.data == "ref_withdraw")
-async def cb_ref_withdraw(call: CallbackQuery) -> None:
-    u = call.from_user
-    await ensure_user(u.id, u.username, u.first_name or "—")
-    user = await get_user(u.id)
-    ref_balance = user[5] if user else 0
+async def cb_ref_withdraw(call: CallbackQuery, state: FSMContext) -> None:
+    await state.clear()
+    row = await get_user(call.from_user.id)
+    ref_balance = row[5] if row else 0
     await send_screen(
         call,
         "💸 <b>Вывод реферальных средств</b>\n\n"
-        f"💵 Доступно: <b>{fmt_uah(ref_balance)} ₴</b>\n\n"
+        f"💰 Доступно к выводу: <b>{fmt_uah(ref_balance or 0)} ₴</b>\n\n"
         "Выберите способ вывода:",
         kb_ref_withdraw(),
     )
@@ -2696,113 +2738,104 @@ async def cb_ref_withdraw(call: CallbackQuery) -> None:
 @dp.callback_query(F.data.startswith("rw_method:"))
 async def cb_rw_method(call: CallbackQuery, state: FSMContext) -> None:
     method = call.data.split(":", 1)[1]
-    u = call.from_user
-    await ensure_user(u.id, u.username, u.first_name or "—")
-    user = await get_user(u.id)
-    ref_balance = user[5] if user else 0
-    if ref_balance <= 0:
-        await call.answer("Недостаточно средств для вывода", show_alert=True)
+    row = await get_user(call.from_user.id)
+    ref_balance = row[5] if row else 0
+    if not ref_balance or ref_balance <= 0:
+        await call.answer("У вас нет средств для вывода", show_alert=True)
         return
-    await state.update_data(rw_method=method)
     await state.set_state(Withdraw.waiting_requisites)
+    await state.update_data(rw_method=method)
     if method == "gram":
-        text = (
-            "💎 <b>Вывод в GRAM</b>\n\n"
-            f"💵 Доступно: <b>{fmt_uah(ref_balance)} ₴</b>\n\n"
-            "Введите адрес вашего GRAM кошелька:"
-        )
+        hint = "Введите адрес вашего GRAM кошелька:"
     elif method == "stars":
-        text = (
-            "⭐ <b>Вывод в звёздах</b>\n\n"
-            f"💵 Доступно: <b>{fmt_uah(ref_balance)} ₴</b>\n\n"
-            "Введите ваш юзернейм в Telegram:"
-        )
+        hint = "Введите ваш username в Telegram (звёзды придут на него):"
     else:
-        text = (
-            "💳 <b>Вывод на карту</b>\n\n"
-            f"💵 Доступно: <b>{fmt_uah(ref_balance)} ₴</b>\n\n"
-            "Введите номер вашей банковской карты:"
-        )
+        hint = "Введите номер вашей банковской карты:"
     await send_screen(
         call,
-        text,
+        "💸 <b>Вывод реферальных средств</b>\n\n"
+        f"💰 Сумма к выводу: <b>{fmt_uah(ref_balance)} ₴</b>\n\n"
+        f"{hint}",
         InlineKeyboardMarkup(inline_keyboard=[[kbe("⬇️ Назад", "ref_withdraw")]]),
     )
     await call.answer()
 
 
 @dp.message(Withdraw.waiting_requisites, F.text)
-async def msg_withdraw_requisites(message: Message, state: FSMContext) -> None:
+async def msg_rw_requisites(message: Message, state: FSMContext) -> None:
     await ensure_user(message.from_user.id, message.from_user.username, message.from_user.first_name or "—")
     req = message.text.strip()
-    if len(req) < 3:
-        await send_screen(message, "❗ Слишком короткие данные. Попробуйте ещё раз.")
+    if len(req) < 4:
+        await send_screen(message, "❗ Слишком короткие реквизиты. Введите корректные данные.")
         return
     data = await state.get_data()
-    method = data.get("rw_method", "card")
-    user = await get_user(message.from_user.id)
-    ref_balance = user[5] if user else 0
+    method = data.get("rw_method", "gram")
+    row = await get_user(message.from_user.id)
+    ref_balance = row[5] if row else 0
+    if not ref_balance or ref_balance <= 0:
+        await state.clear()
+        await send_screen(message, "❗ У вас нет средств для вывода.", kb_ref_system())
+        return
     await state.update_data(rw_requisites=req)
-    # state НЕ очищаем — нужно для подтверждения
-    if method == "gram":
-        amount_str = f"{price_gram(ref_balance):.4f} GRAM"
-        method_label = "GRAM"
-        req_label = "Кошелёк"
-    elif method == "stars":
-        amount_str = f"{int(ref_balance / PRICE_PER_STAR_UAH)} Stars"
-        method_label = "Stars"
-        req_label = "Юзернейм"
-    else:
-        amount_str = f"{fmt_uah(ref_balance)} ₴"
-        method_label = "Укр карта"
-        req_label = "Карта"
-    await message.answer(
-        f"💸 <b>Подтверждение вывода</b>\n\n"
-        f"💳 Способ: <b>{method_label}</b>\n"
-        f"📌 {req_label}: <code>{req}</code>\n"
-        f"💰 Сумма: <b>{amount_str}</b>\n\n"
+    method_label = {
+        "gram": "GRAM",
+        "stars": "СТАРС",
+        "card": "УКР БАНК",
+    }.get(method, method)
+    await send_screen(
+        message,
+        "💸 <b>Подтверждение вывода</b>\n\n"
+        f"Метод: <b>{method_label}</b>\n"
+        f"Сумма: <b>{fmt_uah(ref_balance)} ₴</b>\n"
+        f"Реквизиты: <code>{req}</code>\n\n"
         "Подтвердите вывод:",
-        reply_markup=kb_ref_withdraw_confirm(method),
+        kb_ref_withdraw_confirm(method),
     )
 
 
 @dp.callback_query(F.data.startswith("rw_confirm:"))
 async def cb_rw_confirm(call: CallbackQuery, state: FSMContext) -> None:
     method = call.data.split(":", 1)[1]
-    u = call.from_user
-    await ensure_user(u.id, u.username, u.first_name or "—")
     data = await state.get_data()
     req = data.get("rw_requisites")
-    user = await get_user(u.id)
-    ref_balance = user[5] if user else 0
     if not req:
         await call.answer("Данные потеряны, начните заново", show_alert=True)
         return
-    if ref_balance <= 0:
-        await call.answer("Недостаточно средств", show_alert=True)
+    u = call.from_user
+    await ensure_user(u.id, u.username, u.first_name or "—")
+    row = await get_user(u.id)
+    ref_balance = row[5] if row else 0
+    if not ref_balance or ref_balance <= 0:
+        await state.clear()
+        await call.answer("Нет средств для вывода", show_alert=True)
         return
-    await state.clear()
     await create_withdrawal(u.id, method, ref_balance, req)
     await deduct_ref_balance(u.id, ref_balance)
-    method_label = {"gram": "GRAM", "stars": "Stars", "card": "Укр карта"}.get(method, method)
+    await state.clear()
+    method_label = {
+        "gram": "GRAM",
+        "stars": "СТАРС",
+        "card": "УКР БАНК",
+    }.get(method, method)
     tag = user_tag(u)
     username_line = f"@{u.username}" if u.username else "нет username"
     await notify_owner(
-        "💸 <b>Новая заявка на вывод реферальных средств!</b>\n\n"
+        "💸 <b>Заявка на вывод реферальных средств</b>\n\n"
         f"👤 Пользователь: <b>{u.first_name or '—'}</b>\n"
         f"🔗 Юзернейм: {username_line}\n"
         f"📞 Тег: {tag}\n"
         f"🆔 ID: <code>{u.id}</code>\n\n"
-        f"💳 Способ: <b>{method_label}</b>\n"
         f"💰 Сумма: <b>{fmt_uah(ref_balance)} ₴</b>\n"
+        f"💳 Метод: <b>{method_label}</b>\n"
         f"📌 Реквизиты: <code>{req}</code>"
     )
     await send_screen(
         call,
-        "✅ <b>Заявка на вывод отправлена!</b>\n\n"
-        f"💳 Способ: <b>{method_label}</b>\n"
-        f"💰 Сумма: <b>{fmt_uah(ref_balance)} ₴</b>\n\n"
-        "⏳ Выплата будет произведена в течение 21 дня.",
+        "✅ <b>Заявка на вывод создана!</b>\n\n"
+        f"Сумма: <b>{fmt_uah(ref_balance)} ₴</b>\n"
+        f"Метод: <b>{method_label}</b>\n"
+        f"Реквизиты: <code>{req}</code>\n\n"
+        "⏳ Ожидайте обработки в течение 24 часов.",
         InlineKeyboardMarkup(inline_keyboard=[[kbe("⬇️ На главную", "menu")]]),
     )
     await call.answer()
@@ -2811,7 +2844,7 @@ async def cb_rw_confirm(call: CallbackQuery, state: FSMContext) -> None:
 @dp.callback_query(F.data == "ref_list")
 async def cb_ref_list(call: CallbackQuery) -> None:
     ref_list_state[call.from_user.id] = {"sort": "date", "page": 0}
-    await show_ref_list(call, call.from_user.id)
+    await show_ref_list(call)
     await call.answer()
 
 
@@ -2820,7 +2853,7 @@ async def cb_ref_list_sort(call: CallbackQuery) -> None:
     st = ref_list_state.setdefault(call.from_user.id, {"sort": "date", "page": 0})
     st["sort"] = "sum" if st["sort"] == "date" else "date"
     st["page"] = 0
-    await show_ref_list(call, call.from_user.id)
+    await show_ref_list(call)
     await call.answer()
 
 
@@ -2828,43 +2861,116 @@ async def cb_ref_list_sort(call: CallbackQuery) -> None:
 async def cb_ref_list_next(call: CallbackQuery) -> None:
     st = ref_list_state.setdefault(call.from_user.id, {"sort": "date", "page": 0})
     st["page"] += 1
-    await show_ref_list(call, call.from_user.id)
+    await show_ref_list(call)
     await call.answer()
 
 
-async def show_ref_list(call: CallbackQuery, user_id: int) -> None:
-    st = ref_list_state.get(user_id, {"sort": "date", "page": 0})
+async def show_ref_list(call: CallbackQuery) -> None:
+    st = ref_list_state.get(call.from_user.id, {"sort": "date", "page": 0})
     sort = st["sort"]
     page = st["page"]
-    rows = await get_referrals(user_id, sort, page)
-    if page > 0 and not rows:
-        st["page"] = max(0, page - 1)
-        rows = await get_referrals(user_id, sort, st["page"])
-    ref_count = await get_referrals_count(user_id)
-    if ref_count == 0:
-        text = "👥 <b>Мои рефералы</b>\n\nУ вас пока нет рефералов."
-    else:
-        lines = [f"👥 <b>Мои рефералы</b> (всего: {ref_count})\n"]
-        for r in rows:
-            r_id, r_username, r_first_name, r_deposit, r_registered = r
-            name = f"@{r_username}" if r_username else (r_first_name or f"ID {r_id}")
-            lines.append(
-                f"• {name}\n"
-                f"  💰 {fmt_uah(r_deposit or 0)} ₴ · 📅 {fmt_date(r_registered)}"
+    refs = await get_referrals(call.from_user.id, sort, page)
+    total = await get_referrals_count(call.from_user.id)
+    if not refs:
+        if page > 0:
+            st["page"] = 0
+            page = 0
+            refs = await get_referrals(call.from_user.id, sort, 0)
+        if not refs:
+            await send_screen(
+                call,
+                "👥 <b>Мои рефералы</b>\n\n"
+                "У вас пока нет рефералов.\n"
+                "Поделитесь ссылкой из раздела «Реферальная система», чтобы начать зарабатывать!",
+                kb_ref_list(sort),
             )
-        text = "\n".join(lines)
-    await send_screen(call, text, kb_ref_list(sort))
+            return
+    lines = ["👥 <b>Мои рефералы</b>\n"]
+    for i, (uid, uname, fname, deposit, reg) in enumerate(refs, start=page * 5 + 1):
+        name = f"@{uname}" if uname else (fname or f"ID {uid}")
+        lines.append(
+            f"{i}. <b>{name}</b>\n"
+            f"   💰 {fmt_uah(deposit or 0)} ₴ · 📅 {fmt_date(reg)}"
+        )
+    lines.append(f"\n📊 Всего рефералов: <b>{total}</b>")
+    await send_screen(call, "\n".join(lines), kb_ref_list(sort))
+
+
+# ────────────────────────  ЧЕКИ  ────────────────────────
+
+@dp.callback_query(F.data == "checks")
+async def cb_checks(call: CallbackQuery, state: FSMContext) -> None:
+    await state.clear()
+    await show_checks(call, page=0)
+    await call.answer()
+
+
+@dp.callback_query(F.data.startswith("checks_page:"))
+async def cb_checks_page(call: CallbackQuery) -> None:
+    page = int(call.data.split(":", 1)[1])
+    await show_checks(call, page=page)
+    await call.answer()
+
+
+async def show_checks(call: CallbackQuery, page: int) -> None:
+    rows, total = await get_purchases(call.from_user.id, page=page, per_page=5)
+    if total == 0:
+        await send_screen(
+            call,
+            "🧾 <b>Чеки</b>\n\n"
+            "У вас пока нет покупок.",
+            kb_checks_empty(),
+        )
+        return
+    total_pages = (total + 4) // 5
+    if page >= total_pages:
+        page = total_pages - 1
+    kind_labels = {
+        "stars": "⭐ Звёзды",
+        "premium": "👑 Premium",
+        "gift": "🎁 Подарок",
+        "nft": "💎 NFT-подарок",
+        "ton": "🪙 TON",
+    }
+    lines = ["🧾 <b>Ваши чеки</b>\n"]
+    for pid, kind, amount, rub, created in rows:
+        label = kind_labels.get(kind, kind)
+        if kind == "stars":
+            lines.append(
+                f"<b>#{pid}</b> · {label}\n"
+                f"   ⭐ {int(amount)} звёзд · 💰 {fmt_uah(rub or 0)} ₴\n"
+                f"   📅 {fmt_date(created)}"
+            )
+        elif kind == "premium":
+            lines.append(
+                f"<b>#{pid}</b> · {label}\n"
+                f"   📅 {int(amount)} мес. · 💰 {fmt_uah(rub or 0)} ₴\n"
+                f"   📅 {fmt_date(created)}"
+            )
+        elif kind == "ton":
+            lines.append(
+                f"<b>#{pid}</b> · {label}\n"
+                f"   🪙 {amount:g} TON · 💰 {fmt_uah(rub or 0)} ₴\n"
+                f"   📅 {fmt_date(created)}"
+            )
+        else:
+            lines.append(
+                f"<b>#{pid}</b> · {label}\n"
+                f"   💰 {fmt_uah(rub or 0)} ₴\n"
+                f"   📅 {fmt_date(created)}"
+            )
+    await send_screen(
+        call,
+        "\n".join(lines),
+        kb_checks(page, total_pages),
+    )
 
 
 # ────────────────────────  ЗАПУСК  ────────────────────────
 
 async def main() -> None:
     await init_db()
-    saved_owner = await get_setting("owner_id")
-    if saved_owner and saved_owner.isdigit():
-        global OWNER_ID
-        OWNER_ID = int(saved_owner)
-    logging.info("Бот запущен")
+    logging.info("Bot started")
     await dp.start_polling(bot)
 
 
