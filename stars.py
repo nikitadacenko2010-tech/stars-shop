@@ -6,6 +6,7 @@ import asyncio
 import logging
 import random
 import os
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 import aiosqlite
@@ -41,7 +42,7 @@ PREM_GRAM_ADDR  = "UQAghwzp_tOi6aWdfHeAtXs6teFbkuwuRUEiewnxb1HgQz-x"
 WEBAPP_URL = "https://mfrket-nft-production.up.railway.app"
 
 # ─── Цены в гривнах (UAH) ───
-PRICE_PER_STAR_UAH  = 0.90      # ← изменено с 0.78
+PRICE_PER_STAR_UAH  = 0.90
 SELL_RATE_UAH       = 0.40
 UAH_PER_USDT        = 40.85
 GRAM_PER_UAH        = 17.8942 / 560
@@ -58,7 +59,6 @@ PREMIUM_PLANS = {
 
 GIFTS_PAGE1 = [
     {"key": "bear",       "name": "Мишка",         "price": 20, "emoji": "🧸"},
-    # {"key": "bear_event", "name": "Мишка (ивент)", "price": 45, "emoji": "🧸"},  ← удалено
     {"key": "heart",      "name": "Сердечко",      "price": 20, "emoji": "💗"},
     {"key": "rose",       "name": "Роза",          "price": 40, "emoji": "🌹"},
     {"key": "cake",       "name": "Торт",          "price": 50, "emoji": "🎂"},
@@ -195,8 +195,6 @@ def _norm_emoji(s: str) -> str:
 _E_KEYS_NORM = [(_norm_emoji(k), v) for k, v in E.items()]
 
 def _extract_icon(text: str) -> tuple[str, str | None]:
-    """Выдёргивает ведущий кастомный эмодзи из текста кнопки.
-    Возвращает (чистый_текст, custom_emoji_id или None)."""
     text_norm = _norm_emoji(text)
     for key_norm, eid in _E_KEYS_NORM:
         if key_norm and text_norm.startswith(key_norm):
@@ -405,6 +403,10 @@ gift_orders: dict[int, dict] = {}
 pending_sells: dict[int, dict] = {}
 ref_list_state: dict[int, dict] = {}
 
+# Кэш положительной проверки подписки: user_id -> timestamp (сек)
+_sub_cache: dict[int, float] = {}
+_SUB_CACHE_TTL = 60  # секунд
+
 
 class BuyStars(StatesGroup):
     waiting_username = State()
@@ -436,12 +438,35 @@ DB_PATH = "/app/data/shop.db"
 os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
 
 
+# ────────────────────────  ХЕЛПЕР: безопасный answer ────────────────────────
+
+async def safe_answer(call: CallbackQuery, text: str | None = None, show_alert: bool = False) -> None:
+    """Вызывает call.answer() и никогда не роняет хендлер."""
+    try:
+        if text is not None:
+            await call.answer(text, show_alert=show_alert)
+        else:
+            await call.answer()
+    except Exception as e:
+        logging.warning(f"call.answer failed: {e}")
+
+
 # ────────────────────────  ПРОВЕРКА ПОДПИСКИ  ────────────────────────
 
-async def check_subscription(user_id: int) -> bool:
+async def check_subscription(user_id: int, use_cache: bool = True) -> bool:
+    """Проверяет подписку. Если use_cache=True и недавно проверяли успешно — возвращает True без запроса."""
+    if use_cache:
+        ts = _sub_cache.get(user_id)
+        if ts and time.time() - ts < _SUB_CACHE_TTL:
+            return True
     try:
         member = await bot.get_chat_member(chat_id=f"@{CHANNEL_USERNAME}", user_id=user_id)
-        return member.status in ("member", "administrator", "creator")
+        ok = member.status in ("member", "administrator", "creator")
+        if ok:
+            _sub_cache[user_id] = time.time()
+        else:
+            _sub_cache.pop(user_id, None)
+        return ok
     except TelegramBadRequest as e:
         err = str(e).lower()
         if "chat_admin_required" in err or "not enough rights" in err or "administrator" in err:
@@ -777,8 +802,6 @@ def gen_comment() -> int:
 
 
 def kbe(text: str, cb: str | None = None, url: str | None = None, icon: str | None = None) -> InlineKeyboardButton:
-    """Создаёт inline-кнопку. Автоматически подставляет premium-эмодзи
-    (icon_custom_emoji_id), если ведущий эмодзи текста есть в словаре E."""
     eid = None
     if icon is not None:
         eid = E.get(icon)
@@ -1304,7 +1327,7 @@ async def cmd_start(message: Message) -> None:
         message.from_user.first_name or "—",
         ref_id,
     )
-    if not await check_subscription(message.from_user.id):
+    if not await check_subscription(message.from_user.id, use_cache=False):
         await send_screen(message, SUBSCRIBE_TEXT, kb_subscribe())
         return
     await send_screen(
@@ -1318,11 +1341,13 @@ async def cmd_start(message: Message) -> None:
 @dp.callback_query(F.data == "check_sub")
 async def cb_check_sub(call: CallbackQuery, state: FSMContext) -> None:
     await ensure_user(call.from_user.id, call.from_user.username, call.from_user.first_name or "—")
-    if not await check_subscription(call.from_user.id):
+    ok = await check_subscription(call.from_user.id, use_cache=False)
+    if not ok:
+        # answer ДО send_screen — алерт появляется сразу
+        await safe_answer(call, "Вы не подписаны на канал ❌", show_alert=True)
         await send_screen(call, SUBSCRIBE_NOT_YET_TEXT, kb_subscribe())
-        await call.answer("Вы не подписаны на канал ❌", show_alert=True)
         return
-    await call.answer("Подписка подтверждена ✅")
+    await safe_answer(call, "Подписка подтверждена ✅")
     await state.clear()
     await send_screen(
         call,
@@ -1336,7 +1361,7 @@ async def cb_check_sub(call: CallbackQuery, state: FSMContext) -> None:
 async def cmd_menu(message: Message, state: FSMContext) -> None:
     await state.clear()
     await ensure_user(message.from_user.id, message.from_user.username, message.from_user.first_name or "—")
-    if not await check_subscription(message.from_user.id):
+    if not await check_subscription(message.from_user.id, use_cache=False):
         await send_screen(message, SUBSCRIBE_TEXT, kb_subscribe())
         return
     await send_screen(message, "Главное меню:", kb_main())
@@ -1344,9 +1369,9 @@ async def cmd_menu(message: Message, state: FSMContext) -> None:
 
 @dp.callback_query(F.data == "menu")
 async def cb_menu(call: CallbackQuery, state: FSMContext) -> None:
-    await call.answer()
+    await safe_answer(call)
     await ensure_user(call.from_user.id, call.from_user.username, call.from_user.first_name or "—")
-    if not await check_subscription(call.from_user.id):
+    if not await check_subscription(call.from_user.id, use_cache=True):
         await send_screen(call, SUBSCRIBE_TEXT, kb_subscribe())
         return
     await state.clear()
@@ -1360,14 +1385,14 @@ async def cb_menu(call: CallbackQuery, state: FSMContext) -> None:
 
 @dp.callback_query(F.data == "checks_noop")
 async def cb_checks_noop(call: CallbackQuery) -> None:
-    await call.answer()
+    await safe_answer(call)
 
 
 # ────────────────────────  ПОКУПКА ЗВЁЗД  ────────────────────────
 
 @dp.callback_query(F.data == "buy_stars")
 async def cb_buy_stars(call: CallbackQuery, state: FSMContext) -> None:
-    await call.answer()
+    await safe_answer(call)
     await ensure_user(call.from_user.id, call.from_user.username, call.from_user.first_name or "—")
     await state.clear()
     await send_screen(
@@ -1381,7 +1406,7 @@ async def cb_buy_stars(call: CallbackQuery, state: FSMContext) -> None:
 
 @dp.callback_query(F.data == "bs_self")
 async def cb_bs_self(call: CallbackQuery, state: FSMContext) -> None:
-    await call.answer()
+    await safe_answer(call)
     u = call.from_user
     await ensure_user(u.id, u.username, u.first_name or "—")
     display = user_tag(u)
@@ -1394,7 +1419,7 @@ async def cb_bs_self(call: CallbackQuery, state: FSMContext) -> None:
 
 @dp.callback_query(F.data == "bs_gift")
 async def cb_bs_gift(call: CallbackQuery, state: FSMContext) -> None:
-    await call.answer()
+    await safe_answer(call)
     await state.set_state(BuyStars.waiting_username)
     await send_screen(
         call,
@@ -1428,7 +1453,7 @@ async def msg_username(message: Message, state: FSMContext) -> None:
 
 @dp.callback_query(F.data.startswith("bs_gift_confirm:"))
 async def cb_gift_confirm(call: CallbackQuery, state: FSMContext) -> None:
-    await call.answer()
+    await safe_answer(call)
     username = call.data.split(":", 1)[1]
     u = call.from_user
     await ensure_user(u.id, u.username, u.first_name or "—")
@@ -1441,14 +1466,14 @@ async def cb_gift_confirm(call: CallbackQuery, state: FSMContext) -> None:
 
 @dp.callback_query(F.data == "bs_gift_cancel")
 async def cb_gift_cancel(call: CallbackQuery, state: FSMContext) -> None:
-    await call.answer()
+    await safe_answer(call)
     await state.clear()
     await send_screen(call, "Главное меню:", kb_main())
 
 
 @dp.callback_query(F.data.startswith("bs_method:"))
 async def cb_method(call: CallbackQuery) -> None:
-    await call.answer()
+    await safe_answer(call)
     method = call.data.split(":", 1)[1]
     u = call.from_user
     await ensure_user(u.id, u.username, u.first_name or "—")
@@ -1468,7 +1493,7 @@ async def cb_method(call: CallbackQuery) -> None:
 
 @dp.callback_query(F.data == "bs_back_method")
 async def cb_back_method(call: CallbackQuery) -> None:
-    await call.answer()
+    await safe_answer(call)
     await send_screen(call, "💳 <b>Выберите способ оплаты</b>\n\nВыберите удобный вариант оплаты:", kb_method())
 
 
@@ -1476,9 +1501,9 @@ async def cb_back_method(call: CallbackQuery) -> None:
 async def cb_amount(call: CallbackQuery) -> None:
     amount = int(call.data.split(":", 1)[1])
     if amount < 50 or amount > 100000:
-        await call.answer("Недопустимое количество", show_alert=True)
+        await safe_answer(call, "Недопустимое количество", show_alert=True)
         return
-    await call.answer()
+    await safe_answer(call)
     orders.setdefault(call.from_user.id, {})
     orders[call.from_user.id]["amount"] = amount
     await show_payment(call, amount)
@@ -1512,7 +1537,7 @@ async def show_payment(call: CallbackQuery, amount: int) -> None:
 
 @dp.callback_query(F.data == "bs_back_amount")
 async def cb_back_amount(call: CallbackQuery) -> None:
-    await call.answer()
+    await safe_answer(call)
     recipient = orders.get(call.from_user.id, {}).get("recipient_display", "себе")
     await send_screen(
         call,
@@ -1533,9 +1558,9 @@ async def cb_paid(call: CallbackQuery) -> None:
     recipient = o.get("recipient_display", "себе")
     u = call.from_user
     if amount <= 0:
-        await call.answer("Сначала выберите количество звёзд", show_alert=True)
+        await safe_answer(call, "Сначала выберите количество звёзд", show_alert=True)
         return
-    await call.answer()
+    await safe_answer(call)
     await ensure_user(u.id, u.username, u.first_name or "—")
     if is_self_recipient(recipient):
         recipient = user_tag(u)
@@ -1571,7 +1596,7 @@ async def cb_paid(call: CallbackQuery) -> None:
 
 @dp.callback_query(F.data == "sell_stars")
 async def cb_sell_stars(call: CallbackQuery, state: FSMContext) -> None:
-    await call.answer()
+    await safe_answer(call)
     await ensure_user(call.from_user.id, call.from_user.username, call.from_user.first_name or "—")
     await state.set_state(SellStars.waiting_amount)
     await send_screen(
@@ -1616,9 +1641,9 @@ async def cb_sell_method(call: CallbackQuery, state: FSMContext) -> None:
     data = await state.get_data()
     amount = data.get("sell_amount")
     if not amount:
-        await call.answer("Сначала введите количество звёзд", show_alert=True)
+        await safe_answer(call, "Сначала введите количество звёзд", show_alert=True)
         return
-    await call.answer()
+    await safe_answer(call)
     await state.update_data(sell_method=method)
     await state.set_state(SellStars.waiting_requisites)
     total = sell_uah(amount)
@@ -1686,11 +1711,10 @@ async def cb_sell_pay(call: CallbackQuery, state: FSMContext) -> None:
     method = data.get("sell_method", "gram")
     req = data.get("sell_requisites")
     if not amount or not req:
-        await call.answer("Данные заказа потеряны, начните заново", show_alert=True)
+        await safe_answer(call, "Данные заказа потеряны, начните заново", show_alert=True)
         return
-    await call.answer()
+    await safe_answer(call)
     await state.clear()
-    # Реквизиты храним в памяти — payload без ':' в реквизитах
     pending_sells[u.id] = {"amount": amount, "method": method, "req": req}
     payload = f"sell:{u.id}"
     await send_screen(
@@ -1715,7 +1739,7 @@ async def cb_sell_pay(call: CallbackQuery, state: FSMContext) -> None:
 
 @dp.callback_query(F.data == "premium")
 async def cb_premium(call: CallbackQuery, state: FSMContext) -> None:
-    await call.answer()
+    await safe_answer(call)
     await ensure_user(call.from_user.id, call.from_user.username, call.from_user.first_name or "—")
     await state.clear()
     premium_orders.pop(call.from_user.id, None)
@@ -1729,7 +1753,7 @@ async def cb_premium(call: CallbackQuery, state: FSMContext) -> None:
 
 @dp.callback_query(F.data == "pm_self")
 async def cb_pm_self(call: CallbackQuery, state: FSMContext) -> None:
-    await call.answer()
+    await safe_answer(call)
     u = call.from_user
     await ensure_user(u.id, u.username, u.first_name or "—")
     premium_orders[u.id] = {"recipient": user_tag(u), "is_self": True}
@@ -1745,7 +1769,7 @@ async def cb_pm_self(call: CallbackQuery, state: FSMContext) -> None:
 
 @dp.callback_query(F.data == "pm_gift")
 async def cb_pm_gift(call: CallbackQuery, state: FSMContext) -> None:
-    await call.answer()
+    await safe_answer(call)
     await state.set_state(PremiumBuy.waiting_username)
     await send_screen(
         call,
@@ -1784,9 +1808,9 @@ async def cb_pm_months(call: CallbackQuery) -> None:
     key = call.data.split(":", 1)[1]
     plan = PREMIUM_PLANS.get(key)
     if not plan:
-        await call.answer("Неверный тариф", show_alert=True)
+        await safe_answer(call, "Неверный тариф", show_alert=True)
         return
-    await call.answer()
+    await safe_answer(call)
     await ensure_user(u.id, u.username, u.first_name or "—")
     po = premium_orders.setdefault(u.id, {})
     po["plan_key"] = key
@@ -1807,7 +1831,7 @@ async def cb_pm_months(call: CallbackQuery) -> None:
 
 @dp.callback_query(F.data == "pm_back_months")
 async def cb_pm_back_months(call: CallbackQuery) -> None:
-    await call.answer()
+    await safe_answer(call)
     await send_screen(
         call,
         "👑 <b>Telegram Premium</b>\n\n"
@@ -1822,9 +1846,9 @@ async def cb_pm_method(call: CallbackQuery) -> None:
     method = call.data.split(":", 1)[1]
     po = premium_orders.get(u.id, {})
     if not po.get("months"):
-        await call.answer("Сначала выберите срок", show_alert=True)
+        await safe_answer(call, "Сначала выберите срок", show_alert=True)
         return
-    await call.answer()
+    await safe_answer(call)
     po["method"] = method
     price = po["price"]
     recipient = po.get("recipient", user_tag(u))
@@ -1852,7 +1876,7 @@ async def cb_pm_method(call: CallbackQuery) -> None:
 
 @dp.callback_query(F.data == "pm_back_method")
 async def cb_pm_back_method(call: CallbackQuery) -> None:
-    await call.answer()
+    await safe_answer(call)
     po = premium_orders.get(call.from_user.id, {})
     if not po.get("months"):
         await send_screen(call, "Выберите срок подписки:", kb_premium_months())
@@ -1865,9 +1889,9 @@ async def cb_pm_paid(call: CallbackQuery) -> None:
     u = call.from_user
     po = premium_orders.get(u.id)
     if not po or not po.get("months"):
-        await call.answer("Данные заказа потеряны, начните заново", show_alert=True)
+        await safe_answer(call, "Данные заказа потеряны, начните заново", show_alert=True)
         return
-    await call.answer()
+    await safe_answer(call)
     await ensure_user(u.id, u.username, u.first_name or "—")
     months = po["months"]
     price = po["price"]
@@ -1901,7 +1925,7 @@ async def cb_pm_paid(call: CallbackQuery) -> None:
 
 @dp.callback_query(F.data == "buy_gift")
 async def cb_buy_gift(call: CallbackQuery, state: FSMContext) -> None:
-    await call.answer()
+    await safe_answer(call)
     await ensure_user(call.from_user.id, call.from_user.username, call.from_user.first_name or "—")
     await state.clear()
     gift_orders.pop(call.from_user.id, None)
@@ -1915,7 +1939,7 @@ async def cb_buy_gift(call: CallbackQuery, state: FSMContext) -> None:
 
 @dp.callback_query(F.data == "gf_self")
 async def cb_gf_self(call: CallbackQuery, state: FSMContext) -> None:
-    await call.answer()
+    await safe_answer(call)
     u = call.from_user
     await ensure_user(u.id, u.username, u.first_name or "—")
     gift_orders[u.id] = {
@@ -1936,7 +1960,7 @@ async def cb_gf_self(call: CallbackQuery, state: FSMContext) -> None:
 
 @dp.callback_query(F.data == "gf_gift")
 async def cb_gf_gift(call: CallbackQuery, state: FSMContext) -> None:
-    await call.answer()
+    await safe_answer(call)
     await state.set_state(BuyGift.waiting_username)
     await send_screen(
         call,
@@ -1977,7 +2001,7 @@ async def msg_gf_username(message: Message, state: FSMContext) -> None:
 
 @dp.callback_query(F.data.startswith("gf_page:"))
 async def cb_gf_page(call: CallbackQuery) -> None:
-    await call.answer()
+    await safe_answer(call)
     page = int(call.data.split(":", 1)[1])
     if page not in (1, 2):
         page = 1
@@ -1991,7 +2015,7 @@ async def cb_gf_page(call: CallbackQuery) -> None:
 
 @dp.callback_query(F.data == "gf_back_select")
 async def cb_gf_back_select(call: CallbackQuery) -> None:
-    await call.answer()
+    await safe_answer(call)
     await send_screen(
         call,
         "🎁 <b>Покупка подарка</b>\n\n"
@@ -2005,9 +2029,9 @@ async def cb_gf_select(call: CallbackQuery) -> None:
     key = call.data.split(":", 1)[1]
     gift = get_gift(key)
     if not gift:
-        await call.answer("Подарок не найден", show_alert=True)
+        await safe_answer(call, "Подарок не найден", show_alert=True)
         return
-    await call.answer()
+    await safe_answer(call)
     u = call.from_user
     await ensure_user(u.id, u.username, u.first_name or "—")
     go = gift_orders.setdefault(u.id, {})
@@ -2029,7 +2053,7 @@ async def cb_gf_select(call: CallbackQuery) -> None:
 
 @dp.callback_query(F.data == "gf_toggle_anon")
 async def cb_gf_toggle_anon(call: CallbackQuery) -> None:
-    await call.answer()
+    await safe_answer(call)
     u = call.from_user
     go = gift_orders.setdefault(u.id, {})
     go["anonymous"] = not go.get("anonymous", False)
@@ -2046,7 +2070,7 @@ async def cb_gf_toggle_anon(call: CallbackQuery) -> None:
 
 @dp.callback_query(F.data == "gf_add_comment")
 async def cb_gf_add_comment(call: CallbackQuery, state: FSMContext) -> None:
-    await call.answer()
+    await safe_answer(call)
     await state.set_state(BuyGift.waiting_comment)
     await send_screen(
         call,
@@ -2077,7 +2101,7 @@ async def msg_gf_comment(message: Message, state: FSMContext) -> None:
 
 @dp.callback_query(F.data == "gf_skip_comment")
 async def cb_gf_skip_comment(call: CallbackQuery, state: FSMContext) -> None:
-    await call.answer()
+    await safe_answer(call)
     u = call.from_user
     go = gift_orders.setdefault(u.id, {})
     go["comment"] = None
@@ -2092,7 +2116,7 @@ async def cb_gf_skip_comment(call: CallbackQuery, state: FSMContext) -> None:
 
 @dp.callback_query(F.data == "gf_back_comment")
 async def cb_gf_back_comment(call: CallbackQuery, state: FSMContext) -> None:
-    await call.answer()
+    await safe_answer(call)
     u = call.from_user
     go = gift_orders.get(u.id, {})
     await send_screen(
@@ -2108,7 +2132,7 @@ async def cb_gf_back_comment(call: CallbackQuery, state: FSMContext) -> None:
 
 @dp.callback_query(F.data == "gf_send_now")
 async def cb_gf_send_now(call: CallbackQuery, state: FSMContext) -> None:
-    await call.answer()
+    await safe_answer(call)
     u = call.from_user
     go = gift_orders.setdefault(u.id, {})
     go["time"] = "now"
@@ -2126,7 +2150,7 @@ async def cb_gf_send_now(call: CallbackQuery, state: FSMContext) -> None:
 
 @dp.callback_query(F.data == "gf_send_scheduled")
 async def cb_gf_send_scheduled(call: CallbackQuery, state: FSMContext) -> None:
-    await call.answer()
+    await safe_answer(call)
     await state.set_state(BuyGift.waiting_time)
     await send_screen(
         call,
@@ -2167,7 +2191,7 @@ async def msg_gf_time(message: Message, state: FSMContext) -> None:
 
 @dp.callback_query(F.data == "gf_back_time")
 async def cb_gf_back_time(call: CallbackQuery, state: FSMContext) -> None:
-    await call.answer()
+    await safe_answer(call)
     await state.clear()
     await send_screen(
         call,
@@ -2183,9 +2207,9 @@ async def cb_gf_method(call: CallbackQuery) -> None:
     method = call.data.split(":", 1)[1]
     go = gift_orders.get(u.id, {})
     if not go.get("gift_key"):
-        await call.answer("Сначала выберите подарок", show_alert=True)
+        await safe_answer(call, "Сначала выберите подарок", show_alert=True)
         return
-    await call.answer()
+    await safe_answer(call)
     go["method"] = method
     price = go["gift_price"]
     recipient = go.get("recipient_display", user_tag(u))
@@ -2212,7 +2236,7 @@ async def cb_gf_method(call: CallbackQuery) -> None:
 
 @dp.callback_query(F.data == "gf_back_method")
 async def cb_gf_back_method(call: CallbackQuery) -> None:
-    await call.answer()
+    await safe_answer(call)
     u = call.from_user
     go = gift_orders.get(u.id, {})
     await send_screen(
@@ -2231,9 +2255,9 @@ async def cb_gf_paid(call: CallbackQuery) -> None:
     u = call.from_user
     go = gift_orders.get(u.id)
     if not go or not go.get("gift_key"):
-        await call.answer("Данные заказа потеряны, начните заново", show_alert=True)
+        await safe_answer(call, "Данные заказа потеряны, начните заново", show_alert=True)
         return
-    await call.answer()
+    await safe_answer(call)
     await ensure_user(u.id, u.username, u.first_name or "—")
     price = go["gift_price"]
     recipient = go.get("recipient_display", user_tag(u))
@@ -2268,7 +2292,7 @@ async def cb_gf_paid(call: CallbackQuery) -> None:
 
 @dp.callback_query(F.data == "buy_ton")
 async def cb_buy_ton(call: CallbackQuery, state: FSMContext) -> None:
-    await call.answer()
+    await safe_answer(call)
     await ensure_user(call.from_user.id, call.from_user.username, call.from_user.first_name or "—")
     await state.clear()
     await state.set_state(BuyTon.waiting_amount)
@@ -2333,7 +2357,6 @@ async def msg_ton_wallet(message: Message, state: FSMContext) -> None:
         "3. Нажмите «Я оплатил» после перевода",
         kb_ton_payment(),
     )
-    # Сохраняем заказ для ton_paid
     orders[u.id] = {
         "kind": "ton",
         "qty": qty,
@@ -2347,9 +2370,9 @@ async def cb_ton_paid(call: CallbackQuery) -> None:
     u = call.from_user
     o = orders.get(u.id, {})
     if o.get("kind") != "ton":
-        await call.answer("Данные заказа потеряны, начните заново", show_alert=True)
+        await safe_answer(call, "Данные заказа потеряны, начните заново", show_alert=True)
         return
-    await call.answer()
+    await safe_answer(call)
     await ensure_user(u.id, u.username, u.first_name or "—")
     qty = o["qty"]
     wallet = o["wallet"]
@@ -2380,7 +2403,7 @@ async def cb_ton_paid(call: CallbackQuery) -> None:
 
 @dp.callback_query(F.data.startswith("nft_page:"))
 async def cb_nft_page(call: CallbackQuery) -> None:
-    await call.answer()
+    await safe_answer(call)
     page = int(call.data.split(":", 1)[1])
     if page not in NFT_PAGES:
         page = 1
@@ -2398,9 +2421,9 @@ async def cb_nft_open(call: CallbackQuery) -> None:
     page = int(page_s)
     nft = get_nft(page, key)
     if not nft:
-        await call.answer("NFT не найден", show_alert=True)
+        await safe_answer(call, "NFT не найден", show_alert=True)
         return
-    await call.answer()
+    await safe_answer(call)
     await ensure_user(call.from_user.id, call.from_user.username, call.from_user.first_name or "—")
     await send_screen(
         call,
@@ -2418,9 +2441,9 @@ async def cb_nft_buy(call: CallbackQuery) -> None:
     page = int(page_s)
     nft = get_nft(page, key)
     if not nft:
-        await call.answer("NFT не найден", show_alert=True)
+        await safe_answer(call, "NFT не найден", show_alert=True)
         return
-    await call.answer()
+    await safe_answer(call)
     await send_screen(
         call,
         "🖼 <b>NFT-подарок</b>\n\n"
@@ -2437,9 +2460,9 @@ async def cb_nft_self(call: CallbackQuery) -> None:
     page = int(page_s)
     nft = get_nft(page, key)
     if not nft:
-        await call.answer("NFT не найден", show_alert=True)
+        await safe_answer(call, "NFT не найден", show_alert=True)
         return
-    await call.answer()
+    await safe_answer(call)
     await send_screen(
         call,
         "🖼 <b>NFT-подарок</b>\n\n"
@@ -2452,14 +2475,14 @@ async def cb_nft_self(call: CallbackQuery) -> None:
 
 @dp.callback_query(F.data.startswith("nft_gift:"))
 async def cb_nft_gift(call: CallbackQuery, state: FSMContext) -> None:
-    await call.answer()
+    await safe_answer(call)
     await ensure_user(call.from_user.id, call.from_user.username, call.from_user.first_name or "—")
     _, page_s, key = call.data.split(":", 2)
     page = int(page_s)
     nft = get_nft(page, key)
     if not nft:
         await state.clear()
-        await call.answer("NFT не найден", show_alert=True)
+        await safe_answer(call, "NFT не найден", show_alert=True)
         return
     await state.update_data(nft_page=page, nft_key=key)
     await state.set_state(BuyNFT.waiting_username)
@@ -2507,15 +2530,15 @@ async def msg_nft_username(message: Message, state: FSMContext) -> None:
 async def cb_nft_method(call: CallbackQuery) -> None:
     parts = call.data.split(":")
     if len(parts) < 5:
-        await call.answer("Некорректные данные", show_alert=True)
+        await safe_answer(call, "Некорректные данные", show_alert=True)
         return
     _, page_s, key, recipient, method = parts[0], parts[1], parts[2], parts[3], parts[4]
     page = int(page_s)
     nft = get_nft(page, key)
     if not nft:
-        await call.answer("NFT не найден", show_alert=True)
+        await safe_answer(call, "NFT не найден", show_alert=True)
         return
-    await call.answer()
+    await safe_answer(call)
     price = nft["price"]
     if method == "gram":
         requisite = f"<code>{PREM_GRAM_ADDR}</code>"
@@ -2540,15 +2563,15 @@ async def cb_nft_method(call: CallbackQuery) -> None:
 async def cb_nft_paid(call: CallbackQuery) -> None:
     parts = call.data.split(":")
     if len(parts) < 5:
-        await call.answer("Некорректные данные", show_alert=True)
+        await safe_answer(call, "Некорректные данные", show_alert=True)
         return
     _, page_s, key, recipient, method = parts[0], parts[1], parts[2], parts[3], parts[4]
     page = int(page_s)
     nft = get_nft(page, key)
     if not nft:
-        await call.answer("NFT не найден", show_alert=True)
+        await safe_answer(call, "NFT не найден", show_alert=True)
         return
-    await call.answer()
+    await safe_answer(call)
     u = call.from_user
     await ensure_user(u.id, u.username, u.first_name or "—")
     price = nft["price"]
@@ -2578,7 +2601,7 @@ async def cb_nft_paid(call: CallbackQuery) -> None:
 
 @dp.callback_query(F.data == "profile")
 async def cb_profile(call: CallbackQuery) -> None:
-    await call.answer()
+    await safe_answer(call)
     u = call.from_user
     await ensure_user(u.id, u.username, u.first_name or "—")
     row = await get_user(u.id)
@@ -2615,7 +2638,7 @@ async def cb_profile(call: CallbackQuery) -> None:
 
 @dp.callback_query(F.data == "ref_system")
 async def cb_ref_system(call: CallbackQuery) -> None:
-    await call.answer()
+    await safe_answer(call)
     u = call.from_user
     await ensure_user(u.id, u.username, u.first_name or "—")
     row = await get_user(u.id)
@@ -2639,7 +2662,7 @@ async def cb_ref_system(call: CallbackQuery) -> None:
 
 @dp.callback_query(F.data == "ref_withdraw")
 async def cb_ref_withdraw(call: CallbackQuery) -> None:
-    await call.answer()
+    await safe_answer(call)
     u = call.from_user
     row = await get_user(u.id)
     if not row:
@@ -2666,7 +2689,7 @@ async def cb_ref_withdraw(call: CallbackQuery) -> None:
 
 @dp.callback_query(F.data.startswith("rw_method:"))
 async def cb_rw_method(call: CallbackQuery, state: FSMContext) -> None:
-    await call.answer()
+    await safe_answer(call)
     u = call.from_user
     method = call.data.split(":", 1)[1]
     await ensure_user(u.id, u.username, u.first_name or "—")
@@ -2721,14 +2744,14 @@ async def cb_rw_confirm(call: CallbackQuery, state: FSMContext) -> None:
     req = data.get("rw_req")
     method = data.get("rw_method", "gram")
     if not req:
-        await call.answer("Данные потеряны, начните заново", show_alert=True)
+        await safe_answer(call, "Данные потеряны, начните заново", show_alert=True)
         return
     row = await get_user(u.id)
     ref_balance = row[5] or 0 if row else 0
     if ref_balance < 50:
-        await call.answer("Недостаточно средств", show_alert=True)
+        await safe_answer(call, "Недостаточно средств", show_alert=True)
         return
-    await call.answer()
+    await safe_answer(call)
     await state.clear()
     await create_withdrawal(u.id, method, ref_balance, req)
     await deduct_ref_balance(u.id, ref_balance)
@@ -2753,16 +2776,15 @@ async def cb_rw_confirm(call: CallbackQuery, state: FSMContext) -> None:
 
 @dp.callback_query(F.data == "ref_list")
 async def cb_ref_list(call: CallbackQuery) -> None:
-    await call.answer()
+    await safe_answer(call)
     u = call.from_user
     await ensure_user(u.id, u.username, u.first_name or "—")
-    st = ref_list_state.setdefault(u.id, {"sort": "date", "page": 0})
+    ref_list_state.setdefault(u.id, {"sort": "date", "page": 0})
     await show_ref_list(call, u.id)
 
 
 async def show_ref_list(target, uid: int) -> None:
     st = ref_list_state.setdefault(uid, {"sort": "date", "page": 0})
-    total = await get_referrals_count(uid)
     refs = await get_referrals(uid, st["sort"], st["page"])
     if not refs:
         if st["page"] == 0:
@@ -2792,7 +2814,7 @@ async def show_ref_list(target, uid: int) -> None:
 
 @dp.callback_query(F.data == "ref_list_sort")
 async def cb_ref_list_sort(call: CallbackQuery) -> None:
-    await call.answer()
+    await safe_answer(call)
     u = call.from_user
     st = ref_list_state.setdefault(u.id, {"sort": "date", "page": 0})
     st["sort"] = "sum" if st["sort"] == "date" else "date"
@@ -2803,7 +2825,7 @@ async def cb_ref_list_sort(call: CallbackQuery) -> None:
 
 @dp.callback_query(F.data == "ref_list_next")
 async def cb_ref_list_next(call: CallbackQuery) -> None:
-    await call.answer()
+    await safe_answer(call)
     u = call.from_user
     st = ref_list_state.setdefault(u.id, {"sort": "date", "page": 0})
     st["page"] += 1
@@ -2814,7 +2836,7 @@ async def cb_ref_list_next(call: CallbackQuery) -> None:
 
 @dp.callback_query(F.data == "checks")
 async def cb_checks(call: CallbackQuery) -> None:
-    await call.answer()
+    await safe_answer(call)
     u = call.from_user
     await ensure_user(u.id, u.username, u.first_name or "—")
     rows, total = await get_purchases(u.id, 0, 5)
@@ -2846,7 +2868,7 @@ async def cb_checks(call: CallbackQuery) -> None:
 
 @dp.callback_query(F.data.startswith("checks_page:"))
 async def cb_checks_page(call: CallbackQuery) -> None:
-    await call.answer()
+    await safe_answer(call)
     u = call.from_user
     page = int(call.data.split(":", 1)[1])
     rows, total = await get_purchases(u.id, page, 5)
@@ -2877,7 +2899,7 @@ async def cb_checks_page(call: CallbackQuery) -> None:
 
 @dp.callback_query(F.data == "info")
 async def cb_info(call: CallbackQuery) -> None:
-    await call.answer()
+    await safe_answer(call)
     await send_screen(
         call,
         "💡 <b>Информация</b>\n\nВыберите раздел:",
@@ -2887,25 +2909,25 @@ async def cb_info(call: CallbackQuery) -> None:
 
 @dp.callback_query(F.data == "info_rules")
 async def cb_info_rules(call: CallbackQuery) -> None:
-    await call.answer()
+    await safe_answer(call)
     await send_screen(call, RULES_TEXT, kb_info_doc())
 
 
 @dp.callback_query(F.data == "info_privacy")
 async def cb_info_privacy(call: CallbackQuery) -> None:
-    await call.answer()
+    await safe_answer(call)
     await send_screen(call, PRIVACY_TEXT, kb_info_doc())
 
 
 @dp.callback_query(F.data == "info_offer")
 async def cb_info_offer(call: CallbackQuery) -> None:
-    await call.answer()
+    await safe_answer(call)
     await send_screen(call, OFFER_TEXT, kb_info_doc())
 
 
 @dp.callback_query(F.data == "info_franchise")
 async def cb_info_franchise(call: CallbackQuery) -> None:
-    await call.answer()
+    await safe_answer(call)
     await send_screen(call, FRANCHISE_TEXT, kb_info_franchise())
 
 
